@@ -138,4 +138,8 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m 'chore(results): update collected proxy lists'
-          git push origin "HEAD:refs/heads/$RESULT_BRANCH"
+          for attempt in 1 2 3; do
+            git pull --rebase origin "$RESULT_BRANCH" && git push origin "HEAD:refs/heads/$RESULT_BRANCH" && break
+            echo "Push attempt $attempt failed, retrying in 3s..."
+            sleep 3
+          done
