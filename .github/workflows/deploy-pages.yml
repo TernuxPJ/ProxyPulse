@@ -15,14 +15,11 @@ permissions:
 
 concurrency:
   group: proxypulse-pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  deploy:
-    name: Deploy docs/ to GitHub Pages
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+  build:
+    name: Build Pages Bundle
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
@@ -48,6 +45,14 @@ jobs:
         with:
           path: _site
 
+  deploy:
+    name: Deploy docs/ to GitHub Pages
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-24.04
+    steps:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
