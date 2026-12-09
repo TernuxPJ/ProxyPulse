@@ -1,6 +1,6 @@
-name: Collect & Verify Working Proxies · Every 15 Minutes
+name: Collect Proxies · Every 15 Minutes
 run-name: >-
-  ${{ github.event_name == 'workflow_dispatch' && 'Cloudflare Cron / Manual Verified Proxy Collection' || 'Verified Proxy Collection on Push' }}
+  ${{ github.event_name == 'workflow_dispatch' && 'Cloudflare Cron / Manual Proxy Collection' || 'Proxy Collection on Push' }}
 
 on:
   push:
@@ -9,15 +9,14 @@ on:
       - .github/workflows/collect-proxies.yml
       - config/feeds.json
       - src/**
-      - tests/**
   workflow_dispatch:
     inputs:
-      verify_limit:
-        description: Max candidates to live-test per run (default 12000)
+      limit:
+        description: Optional output limit (0 collects all endpoints)
         type: string
-        default: '12000'
+        default: '0'
       publish:
-        description: Commit verified working lists to the default branch
+        description: Commit collected lists to the default branch
         type: boolean
         default: true
 
@@ -29,46 +28,27 @@ concurrency:
 
 jobs:
   collect:
-    name: Test, Collect & Verify Working Proxies
+    name: Collect & Classify Proxies
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: read
     steps:
-      - name: Checkout collector sources and previous working list
+      - name: Checkout collector sources
         uses: actions/checkout@v4
         with:
           persist-credentials: false
           sparse-checkout: |
             /src
-            /tests
             /config/feeds.json
-            /results/all.txt
           sparse-checkout-cone-mode: false
 
-      - name: Run unit & live proxy verifier tests
-        run: python3 -m unittest discover -s tests -v
-
-      - name: Fetch feeds, live-test proxies, and build verified snapshot
+      - name: Fetch feeds and build snapshot
         env:
-          VERIFY_LIMIT: ${{ inputs.verify_limit || '12000' }}
-        run: |
-          ulimit -n 8192 || true
-          PREV_ARG=""
-          if [[ -f results/all.txt ]]; then
-            PREV_ARG="--previous-results results/all.txt"
-          fi
-          python3 src/collector.py \
-            --feeds config/feeds.json \
-            --output "$RUNNER_TEMP/proxypulse-results" \
-            --verify \
-            --verify-limit "$VERIFY_LIMIT" \
-            --verify-workers 96 \
-            --verify-timeout 4.0 \
-            --verify-budget 360 \
-            $PREV_ARG
+          PROXY_LIMIT: ${{ inputs.limit || '0' }}
+        run: python3 src/collector.py --feeds config/feeds.json --output "$RUNNER_TEMP/proxypulse-results" --limit "$PROXY_LIMIT"
 
-      - name: Write verification summary
+      - name: Write collection summary
         run: |
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY"
           import json
@@ -78,19 +58,15 @@ jobs:
 
           data = json.loads((Path(os.environ["RUNNER_TEMP"]) / "proxypulse-results/manifest.json").read_text())
           feeds = Counter(source["status"] for source in data["sources"])
-          tested = data.get("tested_candidates") or 0
-          working = data.get("working_proxies") or data.get("collected_proxies") or 0
-          pass_rate = (working / tested * 100) if tested else 0.0
-          median_ms = data.get("median_latency_ms")
-
-          print("## ProxyPulse Verified Working Summary")
-          print(f"- **Verified working proxies**: {working:,}")
-          print(f"- **Live-tested candidates**: {tested:,} ({pass_rate:.1f}% pass rate)")
-          print(f"- **Median latency**: {f'{median_ms} ms' if median_ms is not None else '—'}")
-          print(f"- **Total raw candidates discovered**: {data['discovered_candidates']:,}")
-          print(f"- **Distinct working IP:port endpoints**: {data['distinct_endpoints']:,}")
-          print(f"- **Geo-classified countries**: {len(data['countries']):,}")
-          print(f"- **Healthy feeds**: {feeds['ok']:,} / {len(data['sources']):,}")
+          print("## ProxyPulse Collection Summary")
+          print(f"- Unique candidate endpoints discovered: {data['discovered_candidates']:,}")
+          print(f"- Collected proxy URLs in snapshot: {data['collected_proxies']:,}")
+          print(f"- Distinct IP:port endpoints: {data['distinct_endpoints']:,}")
+          print(f"- Healthy feeds: {feeds['ok']:,}")
+          print(f"- Empty feeds: {feeds['empty']:,}")
+          print(f"- Download errors: {feeds['download_error']:,}")
+          print(f"- Parse errors: {feeds['parse_error']:,}")
+          print(f"- Geo-classified countries: {len(data['countries']):,}")
           failed = [source for source in data["sources"] if source["error"]]
           if failed:
               print("\n### Feed Error Details")
@@ -98,7 +74,7 @@ jobs:
                   print(f"- {source['publisher']} — {source['url']} — {source['error']}")
           PY
 
-      - name: Upload verified snapshot artifact
+      - name: Upload snapshot artifact
         uses: actions/upload-artifact@v4
         with:
           name: proxypulse-results
@@ -108,11 +84,11 @@ jobs:
           overwrite: true
 
   publish:
-    name: Publish Verified Snapshot to Repository
+    name: Publish Snapshot to Repository
     needs: collect
     if: >-
       github.ref_name == github.event.repository.default_branch &&
-      (github.event_name != 'workflow_dispatch' || inputs.publish)
+      (github.event_name != 'workflow_dispatch' || (inputs.publish && (inputs.limit == '0' || inputs.limit == '')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -123,13 +99,13 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
 
-      - name: Download verified snapshot artifact
+      - name: Download snapshot artifact
         uses: actions/download-artifact@v4
         with:
           name: proxypulse-results
           path: ${{ runner.temp }}/proxypulse-results
 
-      - name: Commit and push verified proxy lists
+      - name: Commit and push updated proxy lists
         env:
           RESULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
@@ -141,8 +117,8 @@ jobs:
 
           incoming = Path(os.environ["RUNNER_TEMP"]) / "proxypulse-results"
           manifest = json.loads((incoming / "manifest.json").read_text())
-          if manifest.get("collection_mode") != "verified" or not (incoming / "all.txt").stat().st_size:
-              raise SystemExit("Invalid or empty verified output")
+          if manifest["collection_mode"] != "grabber" or not (incoming / "all.txt").stat().st_size:
+              raise SystemExit("Invalid or empty grabber output")
 
           published = Path("results/manifest.json")
           if published.is_file():
@@ -161,7 +137,7 @@ jobs:
           fi
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          git commit -m 'chore(results): update verified working proxy lists'
+          git commit -m 'chore(results): update collected proxy lists'
           for attempt in 1 2 3; do
             git pull --rebase origin "$RESULT_BRANCH" && git push origin "HEAD:refs/heads/$RESULT_BRANCH" && break
             echo "Push attempt $attempt failed, retrying in 3s..."
