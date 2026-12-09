@@ -4,7 +4,11 @@
   const OWNER = 'TernuxPJ';
   const REPO = 'ProxyPulse';
   const BRANCH = 'main';
-  const RAW_BASE = `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/results`;
+  const MIRRORS = [
+    `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/results`,
+    `https://cdn.jsdelivr.net/gh/${OWNER}/${REPO}@${BRANCH}/results`,
+    './results',
+  ];
   const PAGE_SIZE = 100;
 
   const regionNames = typeof Intl !== 'undefined' && Intl.DisplayNames
@@ -13,21 +17,21 @@
 
   const state = {
     manifest: null,
-    countries: [], // [{ code, name, count }]
-    selectedCountry: 'ALL',
+    activeBase: MIRRORS[0],
+    countries: [],
+    selectedCountry: null,
     selectedProtocol: 'all',
     countryQuery: '',
     countrySort: 'count',
     proxyQuery: '',
-    rawProxies: [],      // strings
-    filteredProxies: [], // strings
+    rawProxies: [],
+    filteredProxies: [],
     page: 1,
-    currentRawUrl: `${RAW_BASE}/all.txt`,
+    currentRawUrl: '',
     loadingProxies: false,
     cache: new Map(),
   };
 
-  // DOM refs
   const $ = (id) => document.getElementById(id);
   const elStatTotal = $('statTotal');
   const elStatEndpoints = $('statEndpoints');
@@ -66,7 +70,7 @@
   }
 
   function countryName(code) {
-    if (!code || code === 'ALL') return 'All Countries';
+    if (!code) return 'Select a Country';
     if (code === 'ZZ') return 'Unknown / Global';
     try {
       const label = regionNames ? regionNames.of(code.toUpperCase()) : null;
@@ -77,7 +81,7 @@
   }
 
   function flagSrc(code) {
-    if (!code || code === 'ALL') return 'flags/zz.svg';
+    if (!code) return 'flags/zz.svg';
     return `flags/${code.toLowerCase()}.svg`;
   }
 
@@ -103,20 +107,46 @@
     return `${Math.floor(diffHr / 24)}d ago`;
   }
 
-  function buildDataUrl(country, proto) {
-    if (country === 'ALL') {
-      return proto === 'all'
-        ? `${RAW_BASE}/all.txt`
-        : `${RAW_BASE}/protocols/${proto}.txt`;
+  async function fetchWithTimeout(url, timeoutMs = 6000) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { cache: 'no-cache', signal: controller.signal });
+    } finally {
+      clearTimeout(timer);
     }
-    return proto === 'all'
-      ? `${RAW_BASE}/countries/${country}/all.txt`
-      : `${RAW_BASE}/countries/${country}/${proto}.txt`;
+  }
+
+  async function fetchFromMirrors(relativePath) {
+    const ordered = [
+      state.activeBase,
+      ...MIRRORS.filter((m) => m !== state.activeBase),
+    ];
+    let lastError = null;
+    for (const base of ordered) {
+      const url = `${base}/${relativePath}`;
+      try {
+        const res = await fetchWithTimeout(url, 6000);
+        if (res.status === 404) {
+          state.activeBase = base;
+          return { notFound: true, url, text: '' };
+        }
+        if (res.ok) {
+          state.activeBase = base;
+          const text = await res.text();
+          return { notFound: false, url, text };
+        }
+        lastError = new Error(`HTTP ${res.status}`);
+      } catch (err) {
+        lastError = err;
+      }
+    }
+    throw lastError || new Error('All mirrors failed');
   }
 
   function renderCountries() {
     const q = state.countryQuery.trim().toLowerCase();
-    let list = state.countries.filter((c) => {
+    const list = state.countries.filter((c) => {
       if (!q) return true;
       return c.name.toLowerCase().includes(q) || c.code.toLowerCase().includes(q);
     });
@@ -129,24 +159,6 @@
     elCountryCountLabel.textContent = `${list.length} of ${state.countries.length} countries`;
 
     const frag = document.createDocumentFragment();
-
-    // "All Countries" button at top when not searching
-    if (!q) {
-      const allBtn = document.createElement('button');
-      allBtn.type = 'button';
-      allBtn.className = `country-item${state.selectedCountry === 'ALL' ? ' active' : ''}`;
-      allBtn.innerHTML = `
-        <img class="flag-sm" src="flags/zz.svg" alt="All" />
-        <span class="country-meta">
-          <span class="country-name">All Countries</span>
-          <span class="country-code">GLOBAL</span>
-        </span>
-        <span class="country-count">${formatNum(state.manifest?.collected_proxies || 0)}</span>
-      `;
-      allBtn.addEventListener('click', () => selectCountry('ALL'));
-      frag.appendChild(allBtn);
-    }
-
     for (const c of list) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -186,6 +198,61 @@
     }
   }
 
+  function renderSelectPrompt() {
+    elActiveFlag.dataset.fallback = '';
+    elActiveFlag.src = 'flags/zz.svg';
+    elActiveTitle.textContent = 'Select a Country';
+    elActiveSubtitle.textContent = `Choose any of the ${formatNum(state.countries.length)} countries on the left to load only its proxies.`;
+    elPageInfo.textContent = 'No country selected';
+    elPrevBtn.disabled = true;
+    elNextBtn.disabled = true;
+    elCopyRawBtn.disabled = true;
+    elCopyListBtn.disabled = true;
+    elDownloadBtn.disabled = true;
+
+    const topCountries = [...state.countries]
+      .sort((a, b) => b.count - a.count)
+      .slice(0, 12);
+
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 4;
+    td.className = 'table-empty';
+
+    const title = document.createElement('div');
+    title.style.marginBottom = '14px';
+    title.style.color = 'var(--text)';
+    title.style.fontWeight = '600';
+    title.textContent = 'Select a country to view its live proxies:';
+
+    const grid = document.createElement('div');
+    grid.className = 'quick-country-grid';
+
+    for (const c of topCountries) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'quick-country-chip';
+
+      const img = document.createElement('img');
+      img.className = 'flag-sm';
+      img.src = flagSrc(c.code);
+      img.alt = c.code;
+      attachFlagFallback(img);
+
+      const txt = document.createElement('span');
+      txt.textContent = `${c.name} (${formatNum(c.count)})`;
+
+      chip.append(img, txt);
+      chip.addEventListener('click', () => selectCountry(c.code));
+      grid.appendChild(chip);
+    }
+
+    td.append(title, grid);
+    tr.appendChild(td);
+    elProxyTableBody.innerHTML = '';
+    elProxyTableBody.appendChild(tr);
+  }
+
   function applyProxyFilter() {
     const q = state.proxyQuery.trim().toLowerCase();
     if (!q) {
@@ -198,6 +265,11 @@
   }
 
   function renderProxyTable() {
+    if (!state.selectedCountry) {
+      renderSelectPrompt();
+      return;
+    }
+
     const total = state.filteredProxies.length;
     const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE));
     if (state.page > totalPages) state.page = totalPages;
@@ -213,25 +285,26 @@
     elActiveFlag.dataset.fallback = '';
     elActiveFlag.src = flagUrl;
     attachFlagFallback(elActiveFlag);
-    elActiveTitle.textContent = state.selectedCountry === 'ALL'
-      ? `All Countries · ${protoLabel}`
-      : `${countryLabel} (${state.selectedCountry}) · ${protoLabel}`;
+    elActiveTitle.textContent = `${countryLabel} (${state.selectedCountry}) · ${protoLabel}`;
     elActiveSubtitle.textContent = state.loadingProxies
-      ? 'Fetching live proxy list from repository…'
-      : `${formatNum(total)} proxies matched · Showing ${total ? `${formatNum(start + 1)}–${formatNum(end)}` : '0'}`;
+      ? `Loading ${countryLabel} proxies…`
+      : `${formatNum(total)} proxies · Showing ${total ? `${formatNum(start + 1)}–${formatNum(end)}` : '0'}`;
 
     elPageInfo.textContent = `Page ${formatNum(state.page)} of ${formatNum(totalPages)} (${formatNum(total)} proxies)`;
     elPrevBtn.disabled = state.page <= 1 || state.loadingProxies;
     elNextBtn.disabled = state.page >= totalPages || state.loadingProxies;
+    elCopyRawBtn.disabled = !state.currentRawUrl;
+    elCopyListBtn.disabled = !total || state.loadingProxies;
+    elDownloadBtn.disabled = !total || state.loadingProxies;
 
     elProxyTableBody.innerHTML = '';
     if (state.loadingProxies) {
-      elProxyTableBody.innerHTML = '<tr><td colspan="4" class="table-empty">Loading proxies from repository…</td></tr>';
+      elProxyTableBody.innerHTML = `<tr><td colspan="4" class="table-empty">Loading ${countryLabel} proxies…</td></tr>`;
       return;
     }
 
     if (!slice.length) {
-      elProxyTableBody.innerHTML = '<tr><td colspan="4" class="table-empty">No proxies found for this country/protocol filter.</td></tr>';
+      elProxyTableBody.innerHTML = `<tr><td colspan="4" class="table-empty">No ${protoLabel} proxies found for ${countryLabel}.</td></tr>`;
       return;
     }
 
@@ -242,7 +315,6 @@
 
       const tr = document.createElement('tr');
 
-      // Country cell
       const tdCountry = document.createElement('td');
       const countryWrap = document.createElement('div');
       countryWrap.className = 'cell-country';
@@ -252,25 +324,22 @@
       img.alt = state.selectedCountry;
       attachFlagFallback(img);
       const lbl = document.createElement('span');
-      lbl.textContent = state.selectedCountry === 'ALL' ? 'Global' : state.selectedCountry;
+      lbl.textContent = state.selectedCountry;
       countryWrap.append(img, lbl);
       tdCountry.appendChild(countryWrap);
 
-      // Protocol cell
       const tdProto = document.createElement('td');
       const tag = document.createElement('span');
       tag.className = 'proto-tag';
       tag.textContent = scheme;
       tdProto.appendChild(tag);
 
-      // Endpoint cell
       const tdEnd = document.createElement('td');
       const code = document.createElement('code');
       code.className = 'endpoint-code';
       code.textContent = line;
       tdEnd.appendChild(code);
 
-      // Copy button cell
       const tdAct = document.createElement('td');
       tdAct.className = 'col-action';
       const copyBtn = document.createElement('button');
@@ -293,36 +362,40 @@
     elProxyTableBody.appendChild(frag);
   }
 
-  async function loadProxies() {
-    const url = buildDataUrl(state.selectedCountry, state.selectedProtocol);
-    state.currentRawUrl = url;
+  async function loadCountryProxies() {
+    if (!state.selectedCountry) {
+      renderSelectPrompt();
+      return;
+    }
+
+    const relPath = state.selectedProtocol === 'all'
+      ? `countries/${state.selectedCountry}/all.txt`
+      : `countries/${state.selectedCountry}/${state.selectedProtocol}.txt`;
+
+    state.currentRawUrl = `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/results/${relPath}`;
     state.loadingProxies = true;
     renderProxyTable();
 
-    if (state.cache.has(url)) {
-      state.rawProxies = state.cache.get(url);
+    if (state.cache.has(relPath)) {
+      state.rawProxies = state.cache.get(relPath);
       state.loadingProxies = false;
       applyProxyFilter();
       return;
     }
 
     try {
-      const res = await fetch(url, { cache: 'no-cache' });
-      if (res.status === 404) {
+      const result = await fetchFromMirrors(relPath);
+      if (result.notFound) {
         state.rawProxies = [];
-        state.cache.set(url, []);
-      } else if (!res.ok) {
-        throw new Error(`HTTP ${res.status}`);
+        state.cache.set(relPath, []);
       } else {
-        const text = await res.text();
-        const lines = text.split(/?
-/).filter((l) => l.trim().length > 0);
+        const lines = result.text.split(/\r?\n/).filter((l) => l.trim().length > 0);
         state.rawProxies = lines;
-        state.cache.set(url, lines);
+        state.cache.set(relPath, lines);
       }
     } catch (err) {
       state.rawProxies = [];
-      showToast(`Failed to load list: ${err.message}`);
+      showToast(`Failed to load ${state.selectedCountry}: ${err.message}`);
     } finally {
       state.loadingProxies = false;
       applyProxyFilter();
@@ -331,8 +404,10 @@
 
   function selectCountry(code) {
     state.selectedCountry = code;
+    state.proxyQuery = '';
+    elProxySearch.value = '';
     renderCountries();
-    loadProxies();
+    loadCountryProxies();
   }
 
   function selectProtocol(proto) {
@@ -340,16 +415,17 @@
     for (const btn of elProtocolPills.querySelectorAll('.pill')) {
       btn.classList.toggle('active', btn.dataset.proto === proto);
     }
-    loadProxies();
+    if (state.selectedCountry) {
+      loadCountryProxies();
+    }
   }
 
   async function init() {
     attachFlagFallback(elActiveFlag);
 
     try {
-      const res = await fetch(`${RAW_BASE}/manifest.json`, { cache: 'no-cache' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const m = await res.json();
+      const result = await fetchFromMirrors('manifest.json');
+      const m = JSON.parse(result.text);
       state.manifest = m;
 
       elStatTotal.textContent = formatNum(m.collected_proxies);
@@ -370,14 +446,7 @@
       }));
 
       renderCountries();
-      // Default to top country (e.g. US) so flags & country proxies shine immediately,
-      // or ALL if no countries exist.
-      if (state.countries.length) {
-        const top = [...state.countries].sort((a, b) => b.count - a.count)[0];
-        selectCountry(top.code);
-      } else {
-        await loadProxies();
-      }
+      renderSelectPrompt();
     } catch (err) {
       elSyncText.textContent = 'Snapshot unavailable';
       elCountryList.innerHTML = `<div class="empty-state">Could not load manifest.json (${err.message}).</div>`;
@@ -385,7 +454,6 @@
     }
   }
 
-  // Event listeners
   elCountrySearch.addEventListener('input', (e) => {
     state.countryQuery = e.target.value;
     renderCountries();
@@ -425,6 +493,7 @@
   });
 
   elCopyRawBtn.addEventListener('click', async () => {
+    if (!state.currentRawUrl) return;
     try {
       await navigator.clipboard.writeText(state.currentRawUrl);
       showToast('Copied direct Raw GitHub URL!');
@@ -439,8 +508,7 @@
       return;
     }
     const maxCopy = 25000;
-    const text = state.filteredProxies.slice(0, maxCopy).join('
-');
+    const text = state.filteredProxies.slice(0, maxCopy).join('\n');
     try {
       await navigator.clipboard.writeText(text);
       showToast(
@@ -454,17 +522,14 @@
   });
 
   elDownloadBtn.addEventListener('click', () => {
-    if (!state.filteredProxies.length) {
+    if (!state.filteredProxies.length || !state.selectedCountry) {
       showToast('No proxies to download');
       return;
     }
-    const blob = new Blob([state.filteredProxies.join('
-') + '
-'], { type: 'text/plain;charset=utf-8' });
+    const blob = new Blob([state.filteredProxies.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    const cSlug = state.selectedCountry === 'ALL' ? 'all' : state.selectedCountry.toLowerCase();
-    a.download = `proxypulse-${cSlug}-${state.selectedProtocol}.txt`;
+    a.download = `proxypulse-${state.selectedCountry.toLowerCase()}-${state.selectedProtocol}.txt`;
     document.body.appendChild(a);
     a.click();
     a.remove();

@@ -28,13 +28,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Stage Pages bundle with same-origin country fallback
+        run: |
+          mkdir -p _site
+          cp -r docs/* _site/
+          if [[ -f results/manifest.json ]]; then
+            mkdir -p _site/results
+            cp results/manifest.json _site/results/manifest.json
+          fi
+          if [[ -d results/countries ]]; then
+            cp -r results/countries _site/results/countries
+          fi
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
-      - name: Upload docs/ artifact
+      - name: Upload _site artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: docs
+          path: _site
 
       - name: Deploy to GitHub Pages
         id: deployment
