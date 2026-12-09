@@ -5,9 +5,9 @@
   const REPO = 'ProxyPulse';
   const BRANCH = 'main';
   const MIRRORS = [
-    `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/results`,
-    `https://cdn.jsdelivr.net/gh/${OWNER}/${REPO}@${BRANCH}/results`,
-    './results',
+    { name: 'Raw GitHub', base: `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/results` },
+    { name: 'jsDelivr CDN', base: `https://cdn.jsdelivr.net/gh/${OWNER}/${REPO}@${BRANCH}/results` },
+    { name: 'Pages Mirror', base: './results' },
   ];
   const PAGE_SIZE = 50;
 
@@ -17,7 +17,7 @@
 
   const state = {
     manifest: null,
-    activeBase: MIRRORS[0],
+    activeMirror: MIRRORS[0],
     countries: [],
     selectedCountry: null,
     selectedProtocol: 'all',
@@ -27,18 +27,27 @@
     rawProxies: [],
     filteredProxies: [],
     page: 1,
-    currentRawUrl: '',
+    currentRawUrl: `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/results/manifest.json`,
     loadingProxies: false,
     cache: new Map(),
   };
 
   const $ = (id) => document.getElementById(id);
+  const elScrollProgress = $('scrollProgress');
+  const elMenuToggle = $('menuToggle');
+  const elMobileDrawer = $('mobileDrawer');
+  const elBackToTop = $('backToTop');
   const elStatTotal = $('statTotal');
   const elStatEndpoints = $('statEndpoints');
   const elStatCountries = $('statCountries');
   const elStatFeeds = $('statFeeds');
   const elStatUpdated = $('statUpdated');
   const elSyncText = $('syncText');
+  const elInstallCmdUrl = $('installCmdUrl');
+  const elCopyCmdBtn = $('copyCmdBtn');
+  const elWbTitle = $('wbTitle');
+  const elWbLangPill = $('wbLangPill');
+  const elMirrorStatus = $('mirrorStatus');
   const elCountryCountLabel = $('countryCountLabel');
   const elCountryList = $('countryList');
   const elCountrySearch = $('countrySearch');
@@ -48,7 +57,7 @@
   const elActiveSubtitle = $('activeSubtitle');
   const elProtocolPills = $('protocolPills');
   const elProxySearch = $('proxySearch');
-  const elProxyTableBody = $('proxyTableBody');
+  const elProxyStream = $('proxyStream');
   const elPageInfo = $('pageInfo');
   const elPrevBtn = $('prevPageBtn');
   const elNextBtn = $('nextPageBtn');
@@ -107,7 +116,11 @@
     return `${Math.floor(diffHr / 24)}d ago`;
   }
 
-  async function fetchWithTimeout(url, timeoutMs = 6000) {
+  function updateMirrorLabel() {
+    elMirrorStatus.innerHTML = `<b>●</b> ${state.activeMirror.name}`;
+  }
+
+  async function fetchWithTimeout(url, timeoutMs = 6500) {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
@@ -119,20 +132,22 @@
 
   async function fetchFromMirrors(relativePath) {
     const ordered = [
-      state.activeBase,
-      ...MIRRORS.filter((m) => m !== state.activeBase),
+      state.activeMirror,
+      ...MIRRORS.filter((m) => m.base !== state.activeMirror.base),
     ];
     let lastError = null;
-    for (const base of ordered) {
-      const url = `${base}/${relativePath}`;
+    for (const mirror of ordered) {
+      const url = `${mirror.base}/${relativePath}`;
       try {
-        const res = await fetchWithTimeout(url, 6000);
+        const res = await fetchWithTimeout(url, 6500);
         if (res.status === 404) {
-          state.activeBase = base;
+          state.activeMirror = mirror;
+          updateMirrorLabel();
           return { notFound: true, url, text: '' };
         }
         if (res.ok) {
-          state.activeBase = base;
+          state.activeMirror = mirror;
+          updateMirrorLabel();
           const text = await res.text();
           return { notFound: false, url, text };
         }
@@ -142,6 +157,62 @@
       }
     }
     throw lastError || new Error('All mirrors failed');
+  }
+
+  function protoClass(scheme) {
+    const s = (scheme || '').toLowerCase();
+    if (s === 'http') return 'proto-http';
+    if (s === 'https') return 'proto-https';
+    if (s === 'socks4' || s === 'socks4a') return 'proto-socks4';
+    if (s === 'socks5' || s === 'socks5h') return 'proto-socks5';
+    return 'proto-default';
+  }
+
+  function buildEndpointCode(line) {
+    const code = document.createElement('code');
+    code.className = 'endpoint-code';
+
+    const sepIdx = line.indexOf('://');
+    if (sepIdx > 0) {
+      const scheme = line.slice(0, sepIdx);
+      const rest = line.slice(sepIdx + 3);
+      const lastColon = rest.lastIndexOf(':');
+
+      const sScheme = document.createElement('span');
+      sScheme.className = 'tok-scheme';
+      sScheme.textContent = scheme;
+
+      const sSep = document.createElement('span');
+      sSep.className = 'tok-sep';
+      sSep.textContent = '://';
+
+      code.append(sScheme, sSep);
+
+      if (lastColon > 0) {
+        const sHost = document.createElement('span');
+        sHost.className = 'tok-host';
+        sHost.textContent = rest.slice(0, lastColon);
+
+        const sColon = document.createElement('span');
+        sColon.className = 'tok-sep';
+        sColon.textContent = ':';
+
+        const sPort = document.createElement('span');
+        sPort.className = 'tok-port';
+        sPort.textContent = rest.slice(lastColon + 1);
+
+        code.append(sHost, sColon, sPort);
+      } else {
+        const sHost = document.createElement('span');
+        sHost.className = 'tok-host';
+        sHost.textContent = rest;
+        code.appendChild(sHost);
+      }
+    } else {
+      code.textContent = line;
+    }
+
+    return code;
   }
 
   function renderCountries() {
@@ -156,13 +227,13 @@
       return b.count - a.count || a.name.localeCompare(b.name);
     });
 
-    elCountryCountLabel.textContent = `${list.length} of ${state.countries.length} countries`;
+    elCountryCountLabel.textContent = `Countries · ${list.length}/${state.countries.length}`;
 
     const frag = document.createDocumentFragment();
     for (const c of list) {
       const btn = document.createElement('button');
       btn.type = 'button';
-      btn.className = `country-item${state.selectedCountry === c.code ? ' active' : ''}`;
+      btn.className = `wb-file${state.selectedCountry === c.code ? ' active' : ''}`;
 
       const img = document.createElement('img');
       img.className = 'flag-sm';
@@ -202,7 +273,10 @@
     elActiveFlag.dataset.fallback = '';
     elActiveFlag.src = 'flags/zz.svg';
     elActiveTitle.textContent = 'Select a Country';
-    elActiveSubtitle.textContent = `Choose any of the ${formatNum(state.countries.length)} countries on the left to load only its proxies.`;
+    elActiveSubtitle.textContent = `Choose any of the ${formatNum(state.countries.length)} countries in the explorer to load only its proxies.`;
+    elWbTitle.textContent = 'results/manifest.json';
+    elWbLangPill.textContent = 'READY';
+    elInstallCmdUrl.textContent = `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/results/manifest.json`;
     elPageInfo.textContent = 'No country selected';
     elPrevBtn.disabled = true;
     elNextBtn.disabled = true;
@@ -214,16 +288,13 @@
       .sort((a, b) => b.count - a.count)
       .slice(0, 12);
 
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = 4;
-    td.className = 'table-empty';
+    const wrap = document.createElement('div');
+    wrap.className = 'editor-welcome';
 
-    const title = document.createElement('div');
-    title.style.marginBottom = '14px';
-    title.style.color = 'var(--text)';
-    title.style.fontWeight = '600';
-    title.textContent = 'Select a country to view its live proxies:';
+    const h4 = document.createElement('h4');
+    h4.textContent = 'Pick a country to stream live proxies';
+    const p = document.createElement('p');
+    p.textContent = 'Click one of the top countries below or search all 200+ countries in the sidebar.';
 
     const grid = document.createElement('div');
     grid.className = 'quick-country-grid';
@@ -239,18 +310,21 @@
       img.alt = c.code;
       attachFlagFallback(img);
 
-      const txt = document.createElement('span');
-      txt.textContent = `${c.name} (${formatNum(c.count)})`;
+      const nm = document.createElement('span');
+      nm.textContent = c.name;
 
-      chip.append(img, txt);
+      const cnt = document.createElement('span');
+      cnt.className = 'chip-cnt';
+      cnt.textContent = formatNum(c.count);
+
+      chip.append(img, nm, cnt);
       chip.addEventListener('click', () => selectCountry(c.code));
       grid.appendChild(chip);
     }
 
-    td.append(title, grid);
-    tr.appendChild(td);
-    elProxyTableBody.innerHTML = '';
-    elProxyTableBody.appendChild(tr);
+    wrap.append(h4, p, grid);
+    elProxyStream.innerHTML = '';
+    elProxyStream.appendChild(wrap);
   }
 
   function applyProxyFilter() {
@@ -261,10 +335,10 @@
       state.filteredProxies = state.rawProxies.filter((line) => line.toLowerCase().includes(q));
     }
     state.page = 1;
-    renderProxyTable();
+    renderProxyStream();
   }
 
-  function renderProxyTable() {
+  function renderProxyStream() {
     if (!state.selectedCountry) {
       renderSelectPrompt();
       return;
@@ -281,6 +355,9 @@
     const countryLabel = countryName(state.selectedCountry);
     const flagUrl = flagSrc(state.selectedCountry);
     const protoLabel = state.selectedProtocol === 'all' ? 'All Protocols' : state.selectedProtocol.toUpperCase();
+    const relPath = state.selectedProtocol === 'all'
+      ? `countries/${state.selectedCountry}/all.txt`
+      : `countries/${state.selectedCountry}/${state.selectedProtocol}.txt`;
 
     elActiveFlag.dataset.fallback = '';
     elActiveFlag.src = flagUrl;
@@ -290,33 +367,41 @@
       ? `Loading ${countryLabel} proxies…`
       : `${formatNum(total)} proxies · Showing ${total ? `${formatNum(start + 1)}–${formatNum(end)}` : '0'}`;
 
-    elPageInfo.textContent = `Page ${formatNum(state.page)} of ${formatNum(totalPages)} (${formatNum(total)} proxies)`;
+    elWbTitle.textContent = `results/${relPath}`;
+    elWbLangPill.textContent = state.loadingProxies ? 'SYNCING' : `${formatNum(total)} LINES`;
+    elInstallCmdUrl.textContent = state.currentRawUrl;
+
+    elPageInfo.textContent = `Page ${formatNum(state.page)} / ${formatNum(totalPages)} · ${formatNum(total)} proxies`;
     elPrevBtn.disabled = state.page <= 1 || state.loadingProxies;
     elNextBtn.disabled = state.page >= totalPages || state.loadingProxies;
     elCopyRawBtn.disabled = !state.currentRawUrl;
     elCopyListBtn.disabled = !total || state.loadingProxies;
     elDownloadBtn.disabled = !total || state.loadingProxies;
 
-    elProxyTableBody.innerHTML = '';
+    elProxyStream.innerHTML = '';
     if (state.loadingProxies) {
-      elProxyTableBody.innerHTML = `<tr><td colspan="4" class="table-empty">Loading ${countryLabel} proxies…</td></tr>`;
+      elProxyStream.innerHTML = `<div class="empty-state">Loading ${countryLabel} proxies…</div>`;
       return;
     }
 
     if (!slice.length) {
-      elProxyTableBody.innerHTML = `<tr><td colspan="4" class="table-empty">No ${protoLabel} proxies found for ${countryLabel}.</td></tr>`;
+      elProxyStream.innerHTML = `<div class="empty-state">No ${protoLabel} proxies found for ${countryLabel}.</div>`;
       return;
     }
 
     const frag = document.createDocumentFragment();
-    for (const line of slice) {
+    slice.forEach((line, idx) => {
       const sepIdx = line.indexOf('://');
-      const scheme = sepIdx > 0 ? line.slice(0, sepIdx) : state.selectedProtocol;
+      const scheme = sepIdx > 0 ? line.slice(0, sepIdx) : (state.selectedProtocol === 'all' ? 'proxy' : state.selectedProtocol);
 
-      const tr = document.createElement('tr');
+      const row = document.createElement('div');
+      row.className = 'code-line';
 
-      const tdCountry = document.createElement('td');
-      const countryWrap = document.createElement('div');
+      const ln = document.createElement('span');
+      ln.className = 'ln';
+      ln.textContent = String(start + idx + 1);
+
+      const countryWrap = document.createElement('span');
       countryWrap.className = 'cell-country';
       const img = document.createElement('img');
       img.className = 'flag-sm';
@@ -326,25 +411,16 @@
       const lbl = document.createElement('span');
       lbl.textContent = state.selectedCountry;
       countryWrap.append(img, lbl);
-      tdCountry.appendChild(countryWrap);
 
-      const tdProto = document.createElement('td');
-      const tag = document.createElement('span');
-      tag.className = 'proto-tag';
-      tag.textContent = scheme;
-      tdProto.appendChild(tag);
+      const proto = document.createElement('span');
+      proto.className = `proto-chip ${protoClass(scheme)}`;
+      proto.textContent = scheme;
 
-      const tdEnd = document.createElement('td');
-      const code = document.createElement('code');
-      code.className = 'endpoint-code';
-      code.textContent = line;
-      tdEnd.appendChild(code);
+      const endpoint = buildEndpointCode(line);
 
-      const tdAct = document.createElement('td');
-      tdAct.className = 'col-action';
       const copyBtn = document.createElement('button');
       copyBtn.type = 'button';
-      copyBtn.className = 'btn btn-ghost btn-sm';
+      copyBtn.className = 'btn btn-ghost xs';
       copyBtn.textContent = 'Copy';
       copyBtn.addEventListener('click', async () => {
         try {
@@ -354,12 +430,13 @@
           showToast('Clipboard copy failed');
         }
       });
-      tdAct.appendChild(copyBtn);
 
-      tr.append(tdCountry, tdProto, tdEnd, tdAct);
-      frag.appendChild(tr);
-    }
-    elProxyTableBody.appendChild(frag);
+      row.append(ln, countryWrap, proto, endpoint, copyBtn);
+      frag.appendChild(row);
+    });
+
+    elProxyStream.appendChild(frag);
+    elProxyStream.scrollTop = 0;
   }
 
   async function loadCountryProxies() {
@@ -374,7 +451,7 @@
 
     state.currentRawUrl = `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/results/${relPath}`;
     state.loadingProxies = true;
-    renderProxyTable();
+    renderProxyStream();
 
     if (state.cache.has(relPath)) {
       state.rawProxies = state.cache.get(relPath);
@@ -422,6 +499,7 @@
 
   async function init() {
     attachFlagFallback(elActiveFlag);
+    updateMirrorLabel();
 
     try {
       const result = await fetchFromMirrors('manifest.json');
@@ -437,7 +515,7 @@
       const healthy = sources.filter((s) => s.status === 'ok').length;
       elStatFeeds.textContent = `${formatNum(healthy)} / ${formatNum(sources.length)}`;
       elStatUpdated.textContent = `Updated ${relativeTime(m.finished_at_utc)}`;
-      elSyncText.textContent = `Live · ${relativeTime(m.finished_at_utc)}`;
+      elSyncText.textContent = `Live · ${formatNum(m.collected_proxies)} proxies · Updated ${relativeTime(m.finished_at_utc)}`;
 
       state.countries = countryEntries.map(([code, count]) => ({
         code,
@@ -450,9 +528,59 @@
     } catch (err) {
       elSyncText.textContent = 'Snapshot unavailable';
       elCountryList.innerHTML = `<div class="empty-state">Could not load manifest.json (${err.message}).</div>`;
-      elProxyTableBody.innerHTML = '<tr><td colspan="4" class="table-empty">Could not load live snapshot from GitHub.</td></tr>';
+      elProxyStream.innerHTML = '<div class="empty-state">Could not load live snapshot from GitHub.</div>';
     }
   }
+
+  // Scroll Progress + Back to Top
+  window.addEventListener('scroll', () => {
+    const doc = document.documentElement;
+    const max = doc.scrollHeight - doc.clientHeight;
+    const pct = max > 0 ? Math.min(100, (doc.scrollTop / max) * 100) : 0;
+    elScrollProgress.style.width = `${pct}%`;
+    elBackToTop.classList.toggle('visible', doc.scrollTop > 320);
+  }, { passive: true });
+
+  elBackToTop.addEventListener('click', () => {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  });
+
+  // Mobile Drawer
+  elMenuToggle.addEventListener('click', () => {
+    const open = elMobileDrawer.classList.toggle('open');
+    elMenuToggle.setAttribute('aria-expanded', String(open));
+  });
+  elMobileDrawer.addEventListener('click', (e) => {
+    if (e.target.tagName === 'A') {
+      elMobileDrawer.classList.remove('open');
+      elMenuToggle.setAttribute('aria-expanded', 'false');
+    }
+  });
+
+  // Hero Install Bar Copy
+  elCopyCmdBtn.addEventListener('click', async () => {
+    const cmd = `curl -s ${elInstallCmdUrl.textContent.trim()}`;
+    try {
+      await navigator.clipboard.writeText(cmd);
+      showToast('Copied curl command!');
+    } catch {
+      showToast('Clipboard copy failed');
+    }
+  });
+
+  // Raw Feed Snippet Copy Buttons
+  document.querySelectorAll('.copy-snippet').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      const txt = btn.dataset.copy || '';
+      if (!txt) return;
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast('Copied command!');
+      } catch {
+        showToast('Clipboard copy failed');
+      }
+    });
+  });
 
   elCountrySearch.addEventListener('input', (e) => {
     state.countryQuery = e.target.value;
@@ -480,7 +608,7 @@
   elPrevBtn.addEventListener('click', () => {
     if (state.page > 1) {
       state.page -= 1;
-      renderProxyTable();
+      renderProxyStream();
     }
   });
 
@@ -488,7 +616,7 @@
     const totalPages = Math.max(1, Math.ceil(state.filteredProxies.length / PAGE_SIZE));
     if (state.page < totalPages) {
       state.page += 1;
-      renderProxyTable();
+      renderProxyStream();
     }
   });
 
