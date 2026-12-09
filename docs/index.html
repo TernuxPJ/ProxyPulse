@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ProxyPulse — Live Global Proxy Directory</title>
+  <meta name="description" content="Live public HTTP, HTTPS, SOCKS4 & SOCKS5 proxies geo-classified across 200+ countries, updated every 15 minutes from TernuxPJ/ProxyPulse." />
+  <link rel="icon" type="image/png" href="assets/proxypulse-256.png" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <a class="brand" href="./">
+        <img src="assets/proxypulse-256.png" alt="ProxyPulse" class="brand-logo" />
+        <div>
+          <span class="brand-name">ProxyPulse</span>
+          <span class="brand-sub">Live Global Proxy Directory</span>
+        </div>
+      </a>
+      <div class="topbar-actions">
+        <span class="pulse-badge" id="syncBadge">
+          <span class="pulse-dot"></span>
+          <span id="syncText">Syncing snapshot…</span>
+        </span>
+        <a class="btn btn-ghost" href="https://github.com/TernuxPJ/ProxyPulse" target="_blank" rel="noopener">
+          GitHub Repo
+        </a>
+      </div>
+    </div>
+  </header>
+
+  <main class="container main-content">
+    <!-- Hero Telemetry -->
+    <section class="stats-grid" aria-label="Live Snapshot Statistics">
+      <div class="stat-card">
+        <div class="stat-label">Collected Proxies</div>
+        <div class="stat-value" id="statTotal">—</div>
+        <div class="stat-meta">Updated every 15 min via Cloudflare Cron</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Distinct Endpoints</div>
+        <div class="stat-value" id="statEndpoints">—</div>
+        <div class="stat-meta">Unique IP:Port pairs</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Geo-Classified Countries</div>
+        <div class="stat-value" id="statCountries">—</div>
+        <div class="stat-meta">DB-IP Country Lite</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">Healthy Feeds</div>
+        <div class="stat-value" id="statFeeds">—</div>
+        <div class="stat-meta" id="statUpdated">Waiting for manifest…</div>
+      </div>
+    </section>
+
+    <!-- Main Two-Column Explorer -->
+    <section class="workspace">
+      <!-- Left: Countries with Local SVG Flags -->
+      <aside class="panel countries-panel">
+        <div class="panel-header">
+          <div>
+            <h2>Countries</h2>
+            <p class="panel-sub" id="countryCountLabel">Loading countries…</p>
+          </div>
+          <select id="countrySort" class="select-sm" aria-label="Sort countries">
+            <option value="count">Most Proxies</option>
+            <option value="name">A → Z</option>
+          </select>
+        </div>
+
+        <div class="search-wrap">
+          <input
+            type="search"
+            id="countrySearch"
+            class="input"
+            placeholder="Search country or code (e.g. US, Germany)…"
+            autocomplete="off"
+          />
+        </div>
+
+        <div class="country-list" id="countryList" role="listbox" aria-label="Filter by country">
+          <div class="empty-state">Loading live country directory…</div>
+        </div>
+      </aside>
+
+      <!-- Right: Proxy List & Actions -->
+      <section class="panel proxies-panel">
+        <div class="panel-header wrap-header">
+          <div class="active-selection">
+            <img id="activeFlag" class="flag-lg" src="flags/zz.svg" alt="" />
+            <div>
+              <h2 id="activeTitle">All Countries</h2>
+              <p class="panel-sub" id="activeSubtitle">Loading live proxies from repository…</p>
+            </div>
+          </div>
+
+          <div class="toolbar-buttons">
+            <button type="button" class="btn btn-secondary" id="copyRawUrlBtn" title="Copy direct raw GitHub URL">
+              Copy Raw URL
+            </button>
+            <button type="button" class="btn btn-secondary" id="copyListBtn" title="Copy filtered proxies">
+              Copy List
+            </button>
+            <button type="button" class="btn btn-primary" id="downloadBtn" title="Download filtered proxies as .txt">
+              Download .txt
+            </button>
+          </div>
+        </div>
+
+        <!-- Protocol Pills & IP Search -->
+        <div class="controls-bar">
+          <div class="protocol-pills" id="protocolPills" role="tablist" aria-label="Protocol filter">
+            <button type="button" class="pill active" data-proto="all">All</button>
+            <button type="button" class="pill" data-proto="http">HTTP</button>
+            <button type="button" class="pill" data-proto="https">HTTPS</button>
+            <button type="button" class="pill" data-proto="socks4">SOCKS4</button>
+            <button type="button" class="pill" data-proto="socks4a">SOCKS4a</button>
+            <button type="button" class="pill" data-proto="socks5">SOCKS5</button>
+            <button type="button" class="pill" data-proto="socks5h">SOCKS5h</button>
+          </div>
+
+          <div class="proxy-search-wrap">
+            <input
+              type="search"
+              id="proxySearch"
+              class="input"
+              placeholder="Filter by IP, port, or scheme…"
+              autocomplete="off"
+            />
+          </div>
+        </div>
+
+        <!-- Table -->
+        <div class="table-wrap">
+          <table class="proxy-table">
+            <thead>
+              <tr>
+                <th>Country</th>
+                <th>Protocol</th>
+                <th>Proxy Endpoint</th>
+                <th class="col-action">Action</th>
+              </tr>
+            </thead>
+            <tbody id="proxyTableBody">
+              <tr>
+                <td colspan="4" class="table-empty">Fetching live snapshot from GitHub…</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Pagination -->
+        <div class="pagination-bar">
+          <span class="page-info" id="pageInfo">Page 1</span>
+          <div class="page-buttons">
+            <button type="button" class="btn btn-ghost btn-sm" id="prevPageBtn" disabled>← Previous</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="nextPageBtn" disabled>Next →</button>
+          </div>
+        </div>
+      </section>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <span>ProxyPulse · Live data sourced directly from <code>TernuxPJ/ProxyPulse/results/</code></span>
+      <a href="https://raw.githubusercontent.com/TernuxPJ/ProxyPulse/main/results/manifest.json" target="_blank" rel="noopener">
+        manifest.json
+      </a>
+    </div>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>
