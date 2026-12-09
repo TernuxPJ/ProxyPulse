@@ -4,7 +4,7 @@ compatibility_date = "2025-01-01"
 workers_dev = true
 
 [triggers]
-crons = ["*/15 * * * *"]
+crons = ["0 * * * *"]
 
 [vars]
 GITHUB_OWNER = "TernuxPJ"

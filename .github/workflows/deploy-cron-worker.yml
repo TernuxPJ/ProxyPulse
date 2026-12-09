@@ -74,7 +74,7 @@ jobs:
               raise SystemExit(1)
           PY
 
-      - name: Deploy Cloudflare Worker with 15-minute Cron Trigger
+      - name: Deploy Cloudflare Worker with 1-hour Cron Trigger
         working-directory: worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CF_TOKEN }}

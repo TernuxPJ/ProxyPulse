@@ -1,7 +1,7 @@
 /**
  * ProxyPulse Cron Dispatcher — Cloudflare Worker
  *
- * Reliably triggers the ProxyPulse GitHub Actions collector every 15 minutes
+ * Reliably triggers the ProxyPulse GitHub Actions collector every 1 hour
  * via the GitHub workflow_dispatch API, bypassing GitHub Actions' built-in
  * cron scheduler delays.
  */
@@ -73,7 +73,7 @@ async function dispatchWorkflow(env, reason) {
 
 export default {
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(dispatchWorkflow(env, `cron:${event.cron || '*/15 * * * *'}`));
+    ctx.waitUntil(dispatchWorkflow(env, `cron:${event.cron || '0 * * * *'}`));
   },
 
   async fetch(request, env, ctx) {
@@ -104,7 +104,7 @@ export default {
         {
           ok: true,
           service: 'proxypulse-cron',
-          schedule: '*/15 * * * *',
+          schedule: '0 * * * *',
           target: `${owner}/${repo}/${workflow}@${ref}`,
           tokenConfigured: Boolean((env.GH_TOKEN || '').trim()),
         },

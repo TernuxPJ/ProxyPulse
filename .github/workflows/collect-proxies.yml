@@ -1,4 +1,4 @@
-name: Collect Proxies · Every 15 Minutes
+name: Collect Proxies · Every Hour
 run-name: >-
   ${{ github.event_name == 'workflow_dispatch' && 'Cloudflare Cron / Manual Proxy Collection' || 'Proxy Collection on Push' }}
 

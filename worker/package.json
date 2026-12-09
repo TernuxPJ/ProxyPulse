@@ -2,7 +2,7 @@
   "name": "proxypulse-cron",
   "version": "1.0.0",
   "private": true,
-  "description": "Cloudflare Worker cron dispatcher for ProxyPulse (every 15 minutes)",
+  "description": "Cloudflare Worker cron dispatcher for ProxyPulse (every 1 hour)",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",

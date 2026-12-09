@@ -13,7 +13,7 @@
   <a href="results/all.txt"><img src="https://img.shields.io/badge/Snapshot-All%20Proxies-2F6BFF?style=for-the-badge" alt="All Proxies" /></a>
   <img src="https://img.shields.io/badge/Sources-133%20Publishers%20%7C%20399%20Feeds-0A101D?style=for-the-badge" alt="133 Publishers and 399 Feeds" />
   <img src="https://img.shields.io/badge/Protocols-HTTP%20%7C%20HTTPS%20%7C%20SOCKS4%2F5-16A34A?style=for-the-badge" alt="6 Protocols" />
-  <img src="https://img.shields.io/badge/Schedule-Every%2015%20Min-1F2937?style=for-the-badge" alt="Every 15 Minutes" />
+  <img src="https://img.shields.io/badge/Schedule-Every%201%20Hour-1F2937?style=for-the-badge" alt="Every Hour" />
 </p>
 
 <p align="center">
@@ -35,14 +35,14 @@
 
 ## Overview
 
-**ProxyPulse** is a standalone, zero-dependency public proxy aggregation and geo-classification pipeline powered entirely by **Python 3 standard library**, **`curl`**, and **GitHub Actions**. Every **15 minutes**, it concurrently harvests **399 HTTPS feeds across 133 public publishers**, normalizes and strictly validates public IPv4/IPv6 endpoints across **6 proxy protocols**, classifies every endpoint by country using **DB-IP Country Lite**, and atomically publishes clean plain-text and JSON snapshots directly to `results/`—triggered on time every 15 minutes by a dedicated **Cloudflare Cron Worker** (`worker/`) that dispatches the GitHub Actions pipeline.
+**ProxyPulse** is a standalone, zero-dependency public proxy aggregation and geo-classification pipeline powered entirely by **Python 3 standard library**, **`curl`**, and **GitHub Actions**. Every **1 hour**, it concurrently harvests **399 HTTPS feeds across 133 public publishers**, normalizes and strictly validates public IPv4/IPv6 endpoints across **6 proxy protocols**, classifies every endpoint by country using **DB-IP Country Lite**, and atomically publishes clean plain-text and JSON snapshots directly to `results/`—triggered on time every 1 hour by a dedicated **Cloudflare Cron Worker** (`worker/`) that dispatches the GitHub Actions pipeline.
 
 ### Key Capabilities at a Glance
 - **133 Publishers & 399 HTTPS Feeds:** Aggregates plain-text lists, JSON APIs, CSV tables, and obfuscated HTML proxy directories into a single deduplicated snapshot.
 - **6 Supported Protocols:** Native normalization for `http`, `https`, `socks4`, `socks4a`, `socks5`, and `socks5h` with full IPv4 and IPv6 endpoint support.
 - **Zero-Dependency Python Core:** Runs on stock Python 3 stdlib + system `curl` with zero `pip` packages, strict HTTPS-only transport, and 8 MiB per-feed / 16 MiB GeoIP safety caps.
 - **Fast Binary-Search Geo-Classification:** Classifies every proxy IP into ISO-3166 country codes (`results/countries/<CC>/`) using in-memory `bisect_right` range lookup over DB-IP Country Lite.
-- **Standalone 15-Minute GitHub Actions CI:** Self-contained scheduled workflow (`*/15 * * * *`) with manual `workflow_dispatch`, SHA-pinned actions, atomic snapshot publishing, and timestamp monotonicity guards.
+- **Standalone 1-Hour GitHub Actions CI:** Self-contained scheduled workflow (`0 * * * *`) with manual `workflow_dispatch`, SHA-pinned actions, atomic snapshot publishing, and timestamp monotonicity guards.
 
 ---
 
@@ -123,7 +123,7 @@ flowchart LR
 - In CI, compares `started_at_utc` against the currently published `results/manifest.json` so delayed runs never overwrite a newer snapshot.
 
 ### 5. Standalone GitHub Actions Scheduling
-- Runs completely self-contained inside GitHub Actions on a native 15-minute `schedule` cron without needing external cron services, Cloudflare Workers, or Personal Access Tokens (PATs).
+- Runs completely self-contained inside GitHub Actions on a native 1-hour `schedule` cron without needing external cron services, Cloudflare Workers, or Personal Access Tokens (PATs).
 - Uses least-privilege job permissions (`contents: read` for collection, `contents: write` only for publishing) and SHA-pinned GitHub Actions.
 
 ---
@@ -148,7 +148,7 @@ ProxyPulse/
 │   ├── assets/
 │   │   └── proxypulse-banner.webp   # Official Obsidian README hero banner
 │   └── workflows/
-│       └── collect-proxies.yml              # Standalone 15-minute scheduled & manual CI pipeline
+│       └── collect-proxies.yml              # Standalone 1-hour scheduled & manual CI pipeline
 ├── branding/
 │   ├── proxypulse-256.png           # Official brand icon (256x256)
 │   └── proxypulse-512.png           # High-DPI brand icon (512x512)
@@ -192,14 +192,14 @@ python3 -c "from pathlib import Path; import prox; print(len(prox.load_feeds(Pat
 
 ## Automated CI & Scheduling
 
-The workflow [`.github/workflows/collect-collect-proxies.yml`](.github/workflows/collect-collect-proxies.yml) runs automatically every **15 minutes** (`*/15 * * * *`), on relevant pushes to `main`, or on-demand via **Actions → Collect Proxies · Every 15 Minutes → Run workflow**:
+The workflow [`.github/workflows/collect-collect-proxies.yml`](.github/workflows/collect-collect-proxies.yml) runs automatically every **1 hour** (`0 * * * *`), on relevant pushes to `main`, or on-demand via **Actions → Collect Proxies · Every Hour → Run workflow**:
 
 | Stage | Job | Permissions | Role |
 | --- | --- | --- | --- |
 | **1** | **Collect & Classify Proxies** | `contents: read` | Sparse-checkouts collector scripts, fetches all 399 feeds, writes a Markdown run summary, and uploads the `proxy-results` artifact |
 | **2** | **Publish Snapshot to Repository** | `contents: write` | Downloads the verified artifact, enforces timestamp monotonicity, syncs `results/` via `rsync --delete`, and commits changes to `main` |
 
-> **Note:** All proxies are collected and published directly from upstream feeds without active connectivity testing (`collection_mode: "grabber"`). GitHub Actions may introduce slight jitter on 15-minute `schedule` triggers during peak load, and may pause scheduled workflows after 60 days of repository inactivity (re-enable anytime from the **Actions** tab).
+> **Note:** All proxies are collected and published directly from upstream feeds without active connectivity testing (`collection_mode: "grabber"`). GitHub Actions may introduce slight jitter on 1-hour `schedule` triggers during peak load, and may pause scheduled workflows after 60 days of repository inactivity (re-enable anytime from the **Actions** tab).
 
 ---
 
@@ -211,14 +211,14 @@ The workflow [`.github/workflows/collect-collect-proxies.yml`](.github/workflows
 
 ## Cloudflare Cron Worker (`worker/`)
 
-GitHub Actions' built-in `schedule` trigger can be delayed or skipped under load. **ProxyPulse** includes a lightweight Cloudflare Worker (`proxypulse-cron`) that fires reliably every **15 minutes** (`*/15 * * * *`) and triggers `.github/workflows/collect-proxies.yml` via GitHub's `workflow_dispatch` API.
+GitHub Actions' built-in `schedule` trigger can be delayed or skipped under load. **ProxyPulse** includes a lightweight Cloudflare Worker (`proxypulse-cron`) that fires reliably every **1 hour** (`0 * * * *`) and triggers `.github/workflows/collect-proxies.yml` via GitHub's `workflow_dispatch` API.
 
 ### Required Repository Secrets
 | Secret | Purpose |
 | --- | --- |
 | `CF_TOKEN` | Cloudflare API Token used by `.github/workflows/deploy-cron-worker.yml` to deploy `proxypulse-cron` |
-| `GH_TOKEN` | GitHub Personal Access Token synced into the Worker so it can dispatch `collect-proxies.yml` every 15 minutes |
+| `GH_TOKEN` | GitHub Personal Access Token synced into the Worker so it can dispatch `collect-proxies.yml` every 1 hour |
 
 ### Worker Endpoints
-- `GET /` — Returns Worker health, active cron schedule (`*/15 * * * *`), and target workflow metadata.
+- `GET /` — Returns Worker health, active cron schedule (`0 * * * *`), and target workflow metadata.
 - `POST /trigger` — Authenticated manual trigger (`Authorization: Bearer <GH_TOKEN>`).
