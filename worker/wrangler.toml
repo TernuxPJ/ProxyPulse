@@ -1,5 +1,6 @@
 name = "proxypulse-cron"
 main = "src/index.js"
+workers_dev = false
 compatibility_date = "2025-01-01"
 account_id = "60f3e24f7b6fe9e61c99eacad7cb8a68"
 
