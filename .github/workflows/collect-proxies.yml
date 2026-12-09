@@ -1,24 +1,20 @@
 name: Collect Proxies · Every 15 Minutes
 run-name: >-
-  ${{ github.event_name == 'schedule' && 'Scheduled Proxy Collection' ||
-      (github.event_name == 'workflow_dispatch' && 'Manual Proxy Collection' || 'Proxy Collection on Push') }}
+  ${{ github.event_name == 'workflow_dispatch' && 'Cloudflare Cron / Manual Proxy Collection' || 'Proxy Collection on Push' }}
 
 on:
-  schedule:
-    - cron: '7,22,37,52 * * * *'
   push:
     branches: [main]
     paths:
-      - .github/workflows/proxies.yml
-      - sources.json
-      - prox.py
-      - proxy_sources.py
+      - .github/workflows/collect-proxies.yml
+      - config/feeds.json
+      - src/**
   workflow_dispatch:
     inputs:
       limit:
         description: Optional output limit (0 collects all endpoints)
-        type: number
-        default: 0
+        type: string
+        default: '0'
       publish:
         description: Commit collected lists to the default branch
         type: boolean
@@ -27,7 +23,7 @@ on:
 permissions: {}
 
 concurrency:
-  group: update-proxy-lists
+  group: proxypulse-collect
   cancel-in-progress: false
 
 jobs:
@@ -38,19 +34,19 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Checkout collector sources
+        uses: actions/checkout@v4
         with:
           persist-credentials: false
           sparse-checkout: |
-            /prox.py
-            /proxy_sources.py
-            /sources.json
+            /src
+            /config/feeds.json
           sparse-checkout-cone-mode: false
 
       - name: Fetch feeds and build snapshot
         env:
-          PROXY_LIMIT: ${{ fromJSON(format('{0}', inputs.limit || 0)) }}
-        run: python3 prox.py --output "$RUNNER_TEMP/prox-results" --limit "$PROXY_LIMIT"
+          PROXY_LIMIT: ${{ inputs.limit || '0' }}
+        run: python3 src/collector.py --feeds config/feeds.json --output "$RUNNER_TEMP/proxypulse-results" --limit "$PROXY_LIMIT"
 
       - name: Write collection summary
         run: |
@@ -60,7 +56,7 @@ jobs:
           from collections import Counter
           from pathlib import Path
 
-          data = json.loads((Path(os.environ["RUNNER_TEMP"]) / "prox-results/manifest.json").read_text())
+          data = json.loads((Path(os.environ["RUNNER_TEMP"]) / "proxypulse-results/manifest.json").read_text())
           feeds = Counter(source["status"] for source in data["sources"])
           print("## ProxyPulse Collection Summary")
           print(f"- Unique candidate endpoints discovered: {data['discovered_candidates']:,}")
@@ -79,10 +75,10 @@ jobs:
           PY
 
       - name: Upload snapshot artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@v4
         with:
-          name: proxy-results
-          path: ${{ runner.temp }}/prox-results/
+          name: proxypulse-results
+          path: ${{ runner.temp }}/proxypulse-results/
           if-no-files-found: error
           retention-days: 3
           overwrite: true
@@ -92,20 +88,22 @@ jobs:
     needs: collect
     if: >-
       github.ref_name == github.event.repository.default_branch &&
-      (github.event_name != 'workflow_dispatch' || (inputs.publish && inputs.limit == 0))
+      (github.event_name != 'workflow_dispatch' || (inputs.publish && (inputs.limit == '0' || inputs.limit == '')))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - name: Checkout repository
+        uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
 
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+      - name: Download snapshot artifact
+        uses: actions/download-artifact@v4
         with:
-          name: proxy-results
-          path: ${{ runner.temp }}/prox-results
+          name: proxypulse-results
+          path: ${{ runner.temp }}/proxypulse-results
 
       - name: Commit and push updated proxy lists
         env:
@@ -117,7 +115,7 @@ jobs:
           from datetime import datetime
           from pathlib import Path
 
-          incoming = Path(os.environ["RUNNER_TEMP"]) / "prox-results"
+          incoming = Path(os.environ["RUNNER_TEMP"]) / "proxypulse-results"
           manifest = json.loads((incoming / "manifest.json").read_text())
           if manifest["collection_mode"] != "grabber" or not (incoming / "all.txt").stat().st_size:
               raise SystemExit("Invalid or empty grabber output")
@@ -128,11 +126,11 @@ jobs:
               if datetime.fromisoformat(manifest["started_at_utc"]) <= datetime.fromisoformat(previous["started_at_utc"]):
                   (incoming / ".skip-publication").touch()
           PY
-          if [[ -f "$RUNNER_TEMP/prox-results/.skip-publication" ]]; then
+          if [[ -f "$RUNNER_TEMP/proxypulse-results/.skip-publication" ]]; then
             echo 'A newer snapshot is already published in the repository.'
             exit 0
           fi
-          rsync -a --delete "$RUNNER_TEMP/prox-results/" results/
+          rsync -a --delete "$RUNNER_TEMP/proxypulse-results/" results/
           git add -- results
           if git diff --cached --quiet; then
             exit 0

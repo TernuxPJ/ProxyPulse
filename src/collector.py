@@ -18,7 +18,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from proxy_sources import table_entries
+try:
+    from src.table_parser import table_entries
+except ImportError:
+    from table_parser import table_entries
 
 
 PROTOCOLS = ("http", "https", "socks4", "socks4a", "socks5", "socks5h")
@@ -31,7 +34,7 @@ ENDPOINT = re.compile(
 )
 MAX_FEED_BYTES = 8 * 1024 * 1024
 MAX_GEO_BYTES = 16 * 1024 * 1024
-SCHEMA = {"generator": "prox", "schema_version": 2}
+SCHEMA = {"generator": "proxypulse", "schema_version": 2}
 
 
 @dataclass(frozen=True)
@@ -373,7 +376,7 @@ def publish_snapshot(output, proxies, database, manifest):
         if output.exists():
             marker = output / "manifest.json"
             old = json.loads(marker.read_text(encoding="utf-8")) if marker.is_file() else {}
-            if old.get("generator") != SCHEMA["generator"] or old.get("schema_version") not in (1, SCHEMA["schema_version"]):
+            if old.get("generator") not in ("prox", SCHEMA["generator"]) or old.get("schema_version") not in (1, SCHEMA["schema_version"]):
                 raise ValueError(f"Choose a new directory or a previous ProxyPulse output: {output}")
         with TemporaryDirectory(dir=output.parent, prefix=".prox-") as temporary:
             root = Path(temporary)
@@ -399,7 +402,7 @@ def require_curl():
 
 def main():
     parser = argparse.ArgumentParser(description="Collect and geo-classify public HTTP and SOCKS proxy feeds")
-    parser.add_argument("--sources", type=Path, default=Path(__file__).with_name("sources.json"), help="Path to feed sources JSON file")
+    parser.add_argument("--feeds", "--sources", dest="sources", type=Path, default=Path(__file__).resolve().parent.parent / "config" / "feeds.json", help="Path to feed sources JSON file")
     parser.add_argument("--output", type=Path, default=Path("results"), help="Output directory for collected snapshots")
     parser.add_argument("--country-db", type=Path, help="Local DB-IP Country Lite CSV.GZ database file")
     parser.add_argument("--limit", type=int, default=0, help="Optional output cap; default 0 collects all endpoints")
