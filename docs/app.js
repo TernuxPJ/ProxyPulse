@@ -9,7 +9,7 @@
     `https://cdn.jsdelivr.net/gh/${OWNER}/${REPO}@${BRANCH}/results`,
     './results',
   ];
-  const PAGE_SIZE = 100;
+  const PAGE_SIZE = 50;
 
   const regionNames = typeof Intl !== 'undefined' && Intl.DisplayNames
     ? new Intl.DisplayNames(['en'], { type: 'region' })
