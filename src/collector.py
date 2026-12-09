@@ -6,11 +6,13 @@ import json
 import os
 import re
 import shutil
+import statistics
 import subprocess
 import sys
+import time
 from bisect import bisect_right
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 from ipaddress import IPv6Address, ip_address
@@ -34,6 +36,7 @@ ENDPOINT = re.compile(
 )
 MAX_FEED_BYTES = 8 * 1024 * 1024
 MAX_GEO_BYTES = 16 * 1024 * 1024
+DEFAULT_CHECK_URL = "http://cp.cloudflare.com/generate_204"
 SCHEMA = {"generator": "proxypulse", "schema_version": 2}
 
 
@@ -42,11 +45,15 @@ class Proxy:
     scheme: str
     host: str
     port: int
+    latency_ms: int | None = None
 
     @property
     def url(self):
         host = f"[{self.host}]" if ":" in self.host else self.host
         return f"{self.scheme}://{host}:{self.port}"
+
+    def with_latency(self, latency_ms: int):
+        return Proxy(self.scheme, self.host, self.port, latency_ms=latency_ms)
 
 
 @dataclass(frozen=True)
@@ -118,7 +125,6 @@ def feed_entries(payload, feed):
                 endpoint = parts[0]
                 if feed.format == "text-with-country":
                     address, _, country = endpoint.rpartition(":")
-                    # Some feeds append a country name instead of an ISO code.
                     if country and country[0].isalpha():
                         endpoint = address
                 yield from parse_endpoint(endpoint, feed.protocol)
@@ -180,7 +186,7 @@ def download(url, timeout, max_bytes, *, retry=False):
         "--max-time", str(timeout), "--connect-timeout", str(min(timeout, 8)),
         "--compressed", "--max-filesize", str(max_bytes), "--write-out", "\n%{http_code}",
         "--proto", "=https", "--proto-redir", "=https", "--location",
-        "--max-redirs", "3", "--user-agent", "ProxyPulse/1.0",
+        "--max-redirs", "3", "--user-agent", "ProxyPulse/2.0",
         "--proxy", "",
     ]
     if retry:
@@ -227,7 +233,6 @@ def collect(feeds):
     source_stats = []
     batches = defaultdict(list)
     for index, feed in enumerate(feeds):
-        # Pages from the same website are fetched in sequence to avoid bursts.
         key = urlsplit(feed.url).hostname if feed.format in TABLE_FORMATS else index
         batches[key].append((index, feed))
 
@@ -250,28 +255,144 @@ def collect(feeds):
     }
 
 
-def select_candidates(by_publisher, candidates, limit, started):
-    if not limit or len(candidates) <= limit:
-        return sorted(candidates, key=lambda proxy: proxy.url)
+def load_previous_working(path):
+    if path is None or not path.is_file():
+        return []
+    result = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        proxy = parse_proxy(line.strip())
+        if proxy is not None:
+            result.append(proxy)
+    return list(dict.fromkeys(result))
 
-    # Rotate long feeds between scheduled runs and give each publisher a turn.
+
+def select_candidates(by_publisher, candidates, limit, started, *, priority=()):
+    ordered_priority = list(dict.fromkeys(priority))
+    if not limit or len(candidates) + len(ordered_priority) <= limit:
+        combined = dict.fromkeys(ordered_priority)
+        for proxy in sorted(candidates, key=lambda item: item.url):
+            combined.setdefault(proxy, None)
+        return list(combined)
+
     pools = []
-    interval = int(started.timestamp()) // 7200
+    interval = int(started.timestamp()) // 900
     for entries in by_publisher.values():
         items = list(entries)
         if items:
             offset = interval * 997 % len(items)
             pools.append(iter(items[offset:] + items[:offset]))
-    selected = {}
+    selected = dict.fromkeys(ordered_priority[:limit])
     while len(selected) < limit:
+        progressed = False
         for pool in pools:
             for proxy in pool:
                 if proxy not in selected:
                     selected[proxy] = None
+                    progressed = True
                     break
             if len(selected) == limit:
                 break
+        if not progressed:
+            break
     return list(selected)
+
+
+def check_proxy_curl(proxy, *, check_url=DEFAULT_CHECK_URL, timeout=4.0):
+    """Test a single proxy end-to-end using curl and return Proxy with latency_ms, or None."""
+    command = [
+        "curl", "--disable", "--silent", "--globoff",
+        "--proxy", proxy.url,
+        "--connect-timeout", str(min(timeout, 3.0)),
+        "--max-time", str(timeout),
+        "--output", os.devnull,
+        "--write-out", "%{http_code} %{time_total}",
+        "--user-agent", "ProxyPulse/2.0",
+        "--url", check_url,
+    ]
+    try:
+        response = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=timeout + 2.0,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if response.returncode != 0:
+        return None
+    parts = response.stdout.strip().split()
+    if len(parts) != 2:
+        return None
+    status_code, elapsed = parts
+    if status_code not in ("200", "204"):
+        return None
+    try:
+        latency_ms = max(1, int(float(elapsed) * 1000))
+    except ValueError:
+        return None
+    return proxy.with_latency(latency_ms)
+
+
+def verify_candidates(
+    candidates,
+    *,
+    check_url=DEFAULT_CHECK_URL,
+    timeout=4.0,
+    workers=96,
+    budget_seconds=360.0,
+    progress_every=500,
+):
+    """Verify candidate proxies concurrently with curl and return (working_sorted, tested_count)."""
+    candidate_list = list(candidates)
+    if not candidate_list:
+        return [], 0
+
+    deadline = time.monotonic() + budget_seconds if budget_seconds > 0 else float("inf")
+    working = []
+    tested = 0
+    worker_count = max(1, min(workers, len(candidate_list)))
+
+    with ThreadPoolExecutor(max_workers=worker_count) as executor:
+        it = iter(candidate_list)
+        in_flight = {}
+
+        def submit_next():
+            if time.monotonic() >= deadline:
+                return False
+            try:
+                proxy = next(it)
+            except StopIteration:
+                return False
+            fut = executor.submit(check_proxy_curl, proxy, check_url=check_url, timeout=timeout)
+            in_flight[fut] = proxy
+            return True
+
+        for _ in range(worker_count * 2):
+            if not submit_next():
+                break
+
+        while in_flight:
+            done_iter = as_completed(list(in_flight))
+            for fut in done_iter:
+                in_flight.pop(fut, None)
+                tested += 1
+                try:
+                    verified = fut.result()
+                except Exception:
+                    verified = None
+                if verified is not None:
+                    working.append(verified)
+                if progress_every and tested % progress_every == 0:
+                    print(
+                        f"[verify] tested={tested:,}/{len(candidate_list):,} working={len(working):,}",
+                        flush=True,
+                    )
+                submit_next()
+                break
+
+    working.sort(key=lambda item: (item.latency_ms if item.latency_ms is not None else 999999, item.url))
+    return working, tested
 
 
 class CountryDatabase:
@@ -325,11 +446,14 @@ def json_file(path, data):
 
 def write_snapshot(root, proxies, database, manifest):
     lists = defaultdict(list)
+    country_meta = defaultdict(list)
     lists["all.txt"] = []
     for protocol in PROTOCOLS:
         lists[f"protocols/{protocol}.txt"] = []
     endpoints = set()
     countries = {}
+    latencies = []
+
     with (root / "proxies.json").open("w", encoding="utf-8", newline="\n") as file:
         file.write("[\n")
         for index, proxy in enumerate(proxies):
@@ -341,7 +465,11 @@ def write_snapshot(root, proxies, database, manifest):
             if index:
                 file.write(",\n")
             row = {"proxy": url, "protocol": protocol, "country": country}
+            if proxy.latency_ms is not None:
+                row["latency_ms"] = proxy.latency_ms
+                latencies.append(proxy.latency_ms)
             file.write(json.dumps(row, separators=(",", ":")))
+            country_meta[country].append(row)
             for path in (
                 "all.txt", f"protocols/{protocol}.txt",
                 f"countries/{country}/all.txt", f"countries/{country}/{protocol}.txt",
@@ -354,10 +482,19 @@ def write_snapshot(root, proxies, database, manifest):
         file.parent.mkdir(parents=True, exist_ok=True)
         with file.open("w", encoding="utf-8", newline="\n") as output:
             output.writelines(f"{url}\n" for url in urls)
+
+    for code, rows in country_meta.items():
+        meta_path = root / f"countries/{code}/meta.json"
+        meta_path.parent.mkdir(parents=True, exist_ok=True)
+        meta_path.write_text(json.dumps(rows, separators=(",", ":")), encoding="utf-8", newline="\n")
+
+    median_latency = int(statistics.median(latencies)) if latencies else None
     json_file(root / "manifest.json", {
         **SCHEMA, **manifest,
         "finished_at_utc": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "collected_proxies": len(proxies),
+        "working_proxies": len(proxies) if manifest.get("collection_mode") == "verified" else None,
+        "median_latency_ms": median_latency,
         "distinct_endpoints": len(endpoints),
         "countries": {
             code: len(lists[f"countries/{code}/all.txt"]) for code in sorted(set(countries.values()))
@@ -397,37 +534,74 @@ def publish_snapshot(output, proxies, database, manifest):
 
 def require_curl():
     if not shutil.which("curl"):
-        raise ValueError("curl is required to download proxy feeds")
+        raise ValueError("curl is required to download and verify proxy feeds")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Collect and geo-classify public HTTP and SOCKS proxy feeds")
+    parser = argparse.ArgumentParser(description="Collect, verify, and geo-classify public HTTP and SOCKS proxy feeds")
     parser.add_argument("--feeds", "--sources", dest="sources", type=Path, default=Path(__file__).resolve().parent.parent / "config" / "feeds.json", help="Path to feed sources JSON file")
     parser.add_argument("--output", type=Path, default=Path("results"), help="Output directory for collected snapshots")
     parser.add_argument("--country-db", type=Path, help="Local DB-IP Country Lite CSV.GZ database file")
-    parser.add_argument("--limit", type=int, default=0, help="Optional output cap; default 0 collects all endpoints")
+    parser.add_argument("--limit", type=int, default=0, help="Optional candidate cap; default 0 collects all endpoints")
+    parser.add_argument("--verify", action="store_true", help="Live-test proxies end-to-end with curl and keep only working endpoints")
+    parser.add_argument("--verify-limit", type=int, default=12000, help="Max candidate proxies to live-test per run when --verify is enabled")
+    parser.add_argument("--verify-workers", type=int, default=96, help="Concurrent curl verification workers")
+    parser.add_argument("--verify-timeout", type=float, default=4.0, help="Per-proxy verification timeout in seconds")
+    parser.add_argument("--verify-budget", type=float, default=360.0, help="Hard verification time budget in seconds")
+    parser.add_argument("--check-url", default=DEFAULT_CHECK_URL, help="Target URL used to verify working proxies")
+    parser.add_argument("--previous-results", type=Path, help="Optional path to previous all.txt to re-verify first")
     args = parser.parse_args()
-    if args.limit < 0:
-        parser.error("Output limit must be non-negative")
+    if args.limit < 0 or args.verify_limit < 0:
+        parser.error("Limits must be non-negative")
+
     started = datetime.now(timezone.utc)
     try:
         require_curl()
         feeds = load_feeds(args.sources)
         database, database_source = load_country_database(started, args.country_db)
         by_publisher, candidates, collection_stats = collect(feeds)
-        selected = select_candidates(by_publisher, candidates, args.limit, started)
+
+        if args.verify:
+            priority = load_previous_working(args.previous_results)
+            test_cap = args.limit if args.limit > 0 else args.verify_limit
+            to_test = select_candidates(by_publisher, candidates, test_cap, started, priority=priority)
+            print(
+                f"[verify] starting live check on {len(to_test):,} candidates "
+                f"(priority={len(priority):,}, workers={args.verify_workers}, timeout={args.verify_timeout}s, budget={args.verify_budget}s)",
+                flush=True,
+            )
+            selected, tested_count = verify_candidates(
+                to_test,
+                check_url=args.check_url,
+                timeout=args.verify_timeout,
+                workers=args.verify_workers,
+                budget_seconds=args.verify_budget,
+            )
+            if not selected:
+                raise ValueError("Live verification found 0 working proxies in this run")
+            mode = "verified"
+            extra_stats = {
+                "tested_candidates": tested_count,
+                "check_url": args.check_url,
+            }
+        else:
+            selected = select_candidates(by_publisher, candidates, args.limit, started)
+            mode = "grabber"
+            extra_stats = {}
+
         publish_snapshot(args.output, selected, database, {
             "started_at_utc": started.isoformat(timespec="seconds"),
-            "collection_mode": "grabber",
+            "collection_mode": mode,
             "country_database": {"source": database_source, "credit": "IP Geolocation by DB-IP"},
             **collection_stats,
+            **extra_stats,
         })
     except (ValueError, OSError, EOFError, KeyError, TypeError, subprocess.SubprocessError) as error:
         if os.environ.get("GITHUB_ACTIONS") == "true":
             message = str(error).replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
             print(f"::error::{message}", flush=True)
         parser.exit(1, f"ProxyPulse: {error}\n")
-    print(f"Saved {len(selected):,} proxy endpoints to {args.output}")
+    print(f"Saved {len(selected):,} {'verified working ' if args.verify else ''}proxy endpoints to {args.output}")
 
 
 if __name__ == "__main__":

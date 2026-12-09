@@ -1229,3 +1229,36 @@ code, pre { font-family: var(--font-mono); }
   .code-line .ln { display: none; }
   .endpoint-code { font-size: 12px; }
 }
+
+/* ================= LATENCY PILLS (VERIFIED WORKING PROXIES) ================= */
+.code-line.has-latency {
+  grid-template-columns: 44px 58px 74px minmax(0, 1fr) 74px auto;
+}
+.latency-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  border: 1px solid transparent;
+  white-space: nowrap;
+}
+.lat-fast { background: rgba(81, 198, 114, 0.14); border-color: rgba(81, 198, 114, 0.32); color: var(--green); }
+.lat-mid  { background: rgba(245, 174, 57, 0.14); border-color: rgba(245, 174, 57, 0.32); color: var(--amber); }
+.lat-slow { background: rgba(250, 137, 39, 0.14); border-color: rgba(250, 137, 39, 0.32); color: var(--orange); }
+
+@media (max-width: 760px) {
+  .code-line.has-latency {
+    grid-template-columns: 32px 64px minmax(0, 1fr) 66px auto;
+  }
+}
+@media (max-width: 520px) {
+  .code-line.has-latency {
+    grid-template-columns: 60px minmax(0, 1fr) 62px auto;
+  }
+}

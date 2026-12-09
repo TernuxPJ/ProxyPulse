@@ -24,7 +24,7 @@
     countryQuery: '',
     countrySort: 'count',
     proxyQuery: '',
-    rawProxies: [],
+    rawProxies: [],       // array of { proxy: string, protocol: string, latency_ms?: number }
     filteredProxies: [],
     page: 1,
     currentRawUrl: `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/results/manifest.json`,
@@ -168,6 +168,12 @@
     return 'proto-default';
   }
 
+  function latencyClass(ms) {
+    if (ms <= 350) return 'lat-fast';
+    if (ms <= 950) return 'lat-mid';
+    return 'lat-slow';
+  }
+
   function buildEndpointCode(line) {
     const code = document.createElement('code');
     code.className = 'endpoint-code';
@@ -273,7 +279,7 @@
     elActiveFlag.dataset.fallback = '';
     elActiveFlag.src = 'flags/zz.svg';
     elActiveTitle.textContent = 'Select a Country';
-    elActiveSubtitle.textContent = `Choose any of the ${formatNum(state.countries.length)} countries in the explorer to load only its proxies.`;
+    elActiveSubtitle.textContent = `Choose any of the ${formatNum(state.countries.length)} countries in the explorer to load its live verified proxies.`;
     elWbTitle.textContent = 'results/manifest.json';
     elWbLangPill.textContent = 'READY';
     elInstallCmdUrl.textContent = `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/results/manifest.json`;
@@ -292,9 +298,9 @@
     wrap.className = 'editor-welcome';
 
     const h4 = document.createElement('h4');
-    h4.textContent = 'Pick a country to stream live proxies';
+    h4.textContent = 'Pick a country to stream verified working proxies';
     const p = document.createElement('p');
-    p.textContent = 'Click one of the top countries below or search all 200+ countries in the sidebar.';
+    p.textContent = 'Every proxy is live-tested end-to-end and sorted fastest-first by response latency.';
 
     const grid = document.createElement('div');
     grid.className = 'quick-country-grid';
@@ -329,11 +335,12 @@
 
   function applyProxyFilter() {
     const q = state.proxyQuery.trim().toLowerCase();
-    if (!q) {
-      state.filteredProxies = state.rawProxies;
-    } else {
-      state.filteredProxies = state.rawProxies.filter((line) => line.toLowerCase().includes(q));
-    }
+    const proto = state.selectedProtocol;
+    state.filteredProxies = state.rawProxies.filter((item) => {
+      if (proto !== 'all' && item.protocol !== proto) return false;
+      if (q && !item.proxy.toLowerCase().includes(q)) return false;
+      return true;
+    });
     state.page = 1;
     renderProxyStream();
   }
@@ -359,16 +366,18 @@
       ? `countries/${state.selectedCountry}/all.txt`
       : `countries/${state.selectedCountry}/${state.selectedProtocol}.txt`;
 
+    state.currentRawUrl = `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/results/${relPath}`;
+
     elActiveFlag.dataset.fallback = '';
     elActiveFlag.src = flagUrl;
     attachFlagFallback(elActiveFlag);
     elActiveTitle.textContent = `${countryLabel} (${state.selectedCountry}) · ${protoLabel}`;
     elActiveSubtitle.textContent = state.loadingProxies
       ? `Loading ${countryLabel} proxies…`
-      : `${formatNum(total)} proxies · Showing ${total ? `${formatNum(start + 1)}–${formatNum(end)}` : '0'}`;
+      : `${formatNum(total)} working proxies · Showing ${total ? `${formatNum(start + 1)}–${formatNum(end)}` : '0'}`;
 
     elWbTitle.textContent = `results/${relPath}`;
-    elWbLangPill.textContent = state.loadingProxies ? 'SYNCING' : `${formatNum(total)} LINES`;
+    elWbLangPill.textContent = state.loadingProxies ? 'SYNCING' : `${formatNum(total)} LIVE`;
     elInstallCmdUrl.textContent = state.currentRawUrl;
 
     elPageInfo.textContent = `Page ${formatNum(state.page)} / ${formatNum(totalPages)} · ${formatNum(total)} proxies`;
@@ -385,17 +394,18 @@
     }
 
     if (!slice.length) {
-      elProxyStream.innerHTML = `<div class="empty-state">No ${protoLabel} proxies found for ${countryLabel}.</div>`;
+      elProxyStream.innerHTML = `<div class="empty-state">No ${protoLabel} working proxies found for ${countryLabel}.</div>`;
       return;
     }
 
+    const hasLatency = slice.some((item) => typeof item.latency_ms === 'number');
     const frag = document.createDocumentFragment();
-    slice.forEach((line, idx) => {
-      const sepIdx = line.indexOf('://');
-      const scheme = sepIdx > 0 ? line.slice(0, sepIdx) : (state.selectedProtocol === 'all' ? 'proxy' : state.selectedProtocol);
+    slice.forEach((item, idx) => {
+      const line = item.proxy;
+      const scheme = item.protocol || 'proxy';
 
       const row = document.createElement('div');
-      row.className = 'code-line';
+      row.className = `code-line${hasLatency ? ' has-latency' : ''}`;
 
       const ln = document.createElement('span');
       ln.className = 'ln';
@@ -431,7 +441,19 @@
         }
       });
 
-      row.append(ln, countryWrap, proto, endpoint, copyBtn);
+      if (hasLatency) {
+        const lat = document.createElement('span');
+        if (typeof item.latency_ms === 'number') {
+          lat.className = `latency-chip ${latencyClass(item.latency_ms)}`;
+          lat.textContent = `${item.latency_ms} ms`;
+        } else {
+          lat.className = 'latency-chip';
+          lat.textContent = '—';
+        }
+        row.append(ln, countryWrap, proto, endpoint, lat, copyBtn);
+      } else {
+        row.append(ln, countryWrap, proto, endpoint, copyBtn);
+      }
       frag.appendChild(row);
     });
 
@@ -445,34 +467,55 @@
       return;
     }
 
-    const relPath = state.selectedProtocol === 'all'
-      ? `countries/${state.selectedCountry}/all.txt`
-      : `countries/${state.selectedCountry}/${state.selectedProtocol}.txt`;
-
-    state.currentRawUrl = `https://raw.githubusercontent.com/${OWNER}/${REPO}/${BRANCH}/results/${relPath}`;
+    const cc = state.selectedCountry;
     state.loadingProxies = true;
     renderProxyStream();
 
-    if (state.cache.has(relPath)) {
-      state.rawProxies = state.cache.get(relPath);
+    if (state.cache.has(cc)) {
+      state.rawProxies = state.cache.get(cc);
       state.loadingProxies = false;
       applyProxyFilter();
       return;
     }
 
     try {
-      const result = await fetchFromMirrors(relPath);
-      if (result.notFound) {
-        state.rawProxies = [];
-        state.cache.set(relPath, []);
+      // Prefer per-country meta.json (includes verified latency_ms), fallback to all.txt
+      const metaRes = await fetchFromMirrors(`countries/${cc}/meta.json`);
+      if (!metaRes.notFound && metaRes.text.trim()) {
+        const rows = JSON.parse(metaRes.text);
+        const normalized = Array.isArray(rows)
+          ? rows.map((r) => ({
+              proxy: r.proxy,
+              protocol: (r.protocol || '').toLowerCase(),
+              latency_ms: typeof r.latency_ms === 'number' ? r.latency_ms : null,
+            }))
+          : [];
+        state.rawProxies = normalized;
+        state.cache.set(cc, normalized);
       } else {
-        const lines = result.text.split(/\r?\n/).filter((l) => l.trim().length > 0);
-        state.rawProxies = lines;
-        state.cache.set(relPath, lines);
+        const txtRes = await fetchFromMirrors(`countries/${cc}/all.txt`);
+        if (txtRes.notFound) {
+          state.rawProxies = [];
+          state.cache.set(cc, []);
+        } else {
+          const items = txtRes.text
+            .split(/\r?\n/)
+            .filter((l) => l.trim().length > 0)
+            .map((line) => {
+              const sepIdx = line.indexOf('://');
+              return {
+                proxy: line,
+                protocol: sepIdx > 0 ? line.slice(0, sepIdx).toLowerCase() : 'http',
+                latency_ms: null,
+              };
+            });
+          state.rawProxies = items;
+          state.cache.set(cc, items);
+        }
       }
     } catch (err) {
       state.rawProxies = [];
-      showToast(`Failed to load ${state.selectedCountry}: ${err.message}`);
+      showToast(`Failed to load ${cc}: ${err.message}`);
     } finally {
       state.loadingProxies = false;
       applyProxyFilter();
@@ -493,7 +536,7 @@
       btn.classList.toggle('active', btn.dataset.proto === proto);
     }
     if (state.selectedCountry) {
-      loadCountryProxies();
+      applyProxyFilter();
     }
   }
 
@@ -506,8 +549,25 @@
       const m = JSON.parse(result.text);
       state.manifest = m;
 
-      elStatTotal.textContent = formatNum(m.collected_proxies);
-      elStatEndpoints.textContent = formatNum(m.distinct_endpoints);
+      const isVerified = m.collection_mode === 'verified';
+      const countVal = isVerified ? (m.working_proxies ?? m.collected_proxies) : m.collected_proxies;
+      elStatTotal.textContent = formatNum(countVal);
+      elStatEndpoints.textContent = isVerified && typeof m.median_latency_ms === 'number'
+        ? `${formatNum(m.median_latency_ms)} ms`
+        : formatNum(m.distinct_endpoints);
+
+      const endpointsLabel = document.querySelector('#stats .bento-card:nth-child(2) .bento-label');
+      const endpointsMeta = document.querySelector('#stats .bento-card:nth-child(2) .bento-meta');
+      const totalLabel = document.querySelector('#stats .bento-card:nth-child(1) .bento-label');
+      if (isVerified) {
+        if (totalLabel) totalLabel.textContent = 'Verified Working';
+        if (endpointsLabel) endpointsLabel.textContent = 'Median Latency';
+        if (endpointsMeta && typeof m.tested_candidates === 'number') {
+          const rate = m.tested_candidates ? ((countVal / m.tested_candidates) * 100).toFixed(1) : '0.0';
+          endpointsMeta.textContent = `Tested ${formatNum(m.tested_candidates)} (${rate}% pass)`;
+        }
+      }
+
       const countryEntries = Object.entries(m.countries || {});
       elStatCountries.textContent = formatNum(countryEntries.length);
 
@@ -515,7 +575,9 @@
       const healthy = sources.filter((s) => s.status === 'ok').length;
       elStatFeeds.textContent = `${formatNum(healthy)} / ${formatNum(sources.length)}`;
       elStatUpdated.textContent = `Updated ${relativeTime(m.finished_at_utc)}`;
-      elSyncText.textContent = `Live · ${formatNum(m.collected_proxies)} proxies · Updated ${relativeTime(m.finished_at_utc)}`;
+      elSyncText.textContent = isVerified
+        ? `Verified Live · ${formatNum(countVal)} working proxies · Updated ${relativeTime(m.finished_at_utc)}`
+        : `Live · ${formatNum(countVal)} proxies · Updated ${relativeTime(m.finished_at_utc)}`;
 
       state.countries = countryEntries.map(([code, count]) => ({
         code,
@@ -532,7 +594,6 @@
     }
   }
 
-  // Scroll Progress + Back to Top
   window.addEventListener('scroll', () => {
     const doc = document.documentElement;
     const max = doc.scrollHeight - doc.clientHeight;
@@ -545,7 +606,6 @@
     window.scrollTo({ top: 0, behavior: 'smooth' });
   });
 
-  // Mobile Drawer
   elMenuToggle.addEventListener('click', () => {
     const open = elMobileDrawer.classList.toggle('open');
     elMenuToggle.setAttribute('aria-expanded', String(open));
@@ -557,7 +617,6 @@
     }
   });
 
-  // Hero Install Bar Copy
   elCopyCmdBtn.addEventListener('click', async () => {
     const cmd = `curl -s ${elInstallCmdUrl.textContent.trim()}`;
     try {
@@ -568,7 +627,6 @@
     }
   });
 
-  // Raw Feed Snippet Copy Buttons
   document.querySelectorAll('.copy-snippet').forEach((btn) => {
     btn.addEventListener('click', async () => {
       const txt = btn.dataset.copy || '';
@@ -636,13 +694,13 @@
       return;
     }
     const maxCopy = 25000;
-    const text = state.filteredProxies.slice(0, maxCopy).join('\n');
+    const text = state.filteredProxies.slice(0, maxCopy).map((i) => i.proxy).join('\n');
     try {
       await navigator.clipboard.writeText(text);
       showToast(
         state.filteredProxies.length > maxCopy
           ? `Copied first ${formatNum(maxCopy)} proxies (use Download for full list)`
-          : `Copied ${formatNum(state.filteredProxies.length)} proxies!`
+          : `Copied ${formatNum(state.filteredProxies.length)} working proxies!`
       );
     } catch {
       showToast('Clipboard copy failed');
@@ -654,10 +712,11 @@
       showToast('No proxies to download');
       return;
     }
-    const blob = new Blob([state.filteredProxies.join('\n') + '\n'], { type: 'text/plain;charset=utf-8' });
+    const text = state.filteredProxies.map((i) => i.proxy).join('\n') + '\n';
+    const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `proxypulse-${state.selectedCountry.toLowerCase()}-${state.selectedProtocol}.txt`;
+    a.download = `proxypulse-${state.selectedCountry.toLowerCase()}-${state.selectedProtocol}-verified.txt`;
     document.body.appendChild(a);
     a.click();
     a.remove();
