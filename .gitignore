@@ -1,4 +1,7 @@
 __pycache__/
-*.py[cod]
-.prox-*/
-.*.prox-lock
+*.pyc
+.DS_Store
+node_modules/
+worker/node_modules/
+worker/.wrangler/
+.dev.vars

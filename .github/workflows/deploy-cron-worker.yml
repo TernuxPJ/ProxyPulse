@@ -1,0 +1,106 @@
+name: Deploy Cron Worker · Cloudflare
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - worker/**
+      - .github/workflows/deploy-cron-worker.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: proxypulse-deploy-worker
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy proxypulse-cron Worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify Cloudflare secrets are configured
+        env:
+          CF_TOKEN: ${{ secrets.CF_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          if [[ -z "${CF_TOKEN}" || -z "${CF_ACCOUNT_ID}" ]]; then
+            echo "::error::Missing CF_TOKEN or CF_ACCOUNT_ID repository secret. Add both in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install Wrangler
+        working-directory: worker
+        run: npm install --no-audit --no-fund
+
+      - name: Ensure Cloudflare workers.dev subdomain is registered
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request, urllib.error
+
+          token = os.environ["CLOUDFLARE_API_TOKEN"].strip()
+          acc_id = os.environ["CLOUDFLARE_ACCOUNT_ID"].strip()
+          url = f"https://api.cloudflare.com/client/v4/accounts/{acc_id}/workers/subdomain"
+          headers = {
+              "Authorization": f"Bearer {token}",
+              "Content-Type": "application/json",
+          }
+
+          req = urllib.request.Request(url, headers=headers, method="GET")
+          try:
+              with urllib.request.urlopen(req, timeout=20) as resp:
+                  data = json.loads(resp.read().decode())
+                  sub = (data.get("result") or {}).get("subdomain")
+                  if sub:
+                      print(f"Existing workers.dev subdomain: {sub}.workers.dev")
+                      raise SystemExit(0)
+          except urllib.error.HTTPError as e:
+              if e.code != 404:
+                  print(f"Subdomain check returned HTTP {e.code}: {e.read().decode('utf-8', 'replace')}")
+
+          candidate = f"proxypulse-{acc_id[:8].lower()}"
+          payload = json.dumps({"subdomain": candidate}).encode()
+          put_req = urllib.request.Request(url, data=payload, headers=headers, method="PUT")
+          try:
+              with urllib.request.urlopen(put_req, timeout=20) as resp:
+                  data = json.loads(resp.read().decode())
+                  print("Registered workers.dev subdomain:", data.get("result"))
+          except urllib.error.HTTPError as e:
+              body = e.read().decode("utf-8", "replace")
+              print(f"Subdomain registration response HTTP {e.code}: {body}")
+              raise SystemExit(1)
+          PY
+
+      - name: Deploy Cloudflare Worker with 1-hour Cron Trigger
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+        run: npx wrangler deploy
+
+      - name: Sync GH_TOKEN secret to Cloudflare Worker
+        working-directory: worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CF_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+          WORKER_GH_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: |
+          if [[ -n "$WORKER_GH_TOKEN" ]]; then
+            printf '%s' "$WORKER_GH_TOKEN" | npx wrangler secret put GH_TOKEN
+            echo "Synced GH_TOKEN secret to proxypulse-cron."
+          else
+            echo "::warning::GH_TOKEN repository secret is not set; Worker cannot dispatch workflows until set."
+          fi

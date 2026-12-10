@@ -1,0 +1,58 @@
+name: Deploy GitHub Pages · ProxyPulse Site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - docs/**
+      - .github/workflows/deploy-pages.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: proxypulse-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build Pages Bundle
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Stage Pages bundle with same-origin country fallback
+        run: |
+          mkdir -p _site
+          cp -r docs/* _site/
+          if [[ -f results/manifest.json ]]; then
+            mkdir -p _site/results
+            cp results/manifest.json _site/results/manifest.json
+          fi
+          if [[ -d results/countries ]]; then
+            cp -r results/countries _site/results/countries
+          fi
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload _site artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy docs/ to GitHub Pages
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

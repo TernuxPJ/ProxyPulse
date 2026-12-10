@@ -6,14 +6,14 @@
 
 <p align="center">
   <strong>Automated High-Frequency Global Public Proxy Aggregator &amp; Geo-Classifier</strong><br/>
-  133 Publishers · 399 HTTPS Feeds · 6 Protocols · Zero-Dependency Python 3 Core · Standalone GitHub Actions CI
+  133 Publishers · 399 HTTPS Feeds · 6 Protocols · Zero-Dependency Python 3 Core · Cloudflare Worker 15-Min Cron · GitHub Actions CI
 </p>
 
 <p align="center">
   <a href="results/all.txt"><img src="https://img.shields.io/badge/Snapshot-All%20Proxies-2F6BFF?style=for-the-badge" alt="All Proxies" /></a>
   <img src="https://img.shields.io/badge/Sources-133%20Publishers%20%7C%20399%20Feeds-0A101D?style=for-the-badge" alt="133 Publishers and 399 Feeds" />
   <img src="https://img.shields.io/badge/Protocols-HTTP%20%7C%20HTTPS%20%7C%20SOCKS4%2F5-16A34A?style=for-the-badge" alt="6 Protocols" />
-  <img src="https://img.shields.io/badge/Schedule-Every%2015%20Min-1F2937?style=for-the-badge" alt="Every 15 Minutes" />
+  <img src="https://img.shields.io/badge/Schedule-Every%201%20Hour-1F2937?style=for-the-badge" alt="Every Hour" />
 </p>
 
 <p align="center">
@@ -35,14 +35,14 @@
 
 ## Overview
 
-**ProxyPulse** is a standalone, zero-dependency public proxy aggregation and geo-classification pipeline powered entirely by **Python 3 standard library**, **`curl`**, and **GitHub Actions**. Every **15 minutes**, it concurrently harvests **399 HTTPS feeds across 133 public publishers**, normalizes and strictly validates public IPv4/IPv6 endpoints across **6 proxy protocols**, classifies every endpoint by country using **DB-IP Country Lite**, and atomically publishes clean plain-text and JSON snapshots directly to `results/`—with **no external servers, databases, or Cloudflare Workers required**.
+**ProxyPulse** is a standalone, zero-dependency public proxy aggregation and geo-classification pipeline powered entirely by **Python 3 standard library**, **`curl`**, and **GitHub Actions**. Every **1 hour**, it concurrently harvests **399 HTTPS feeds across 133 public publishers**, normalizes and strictly validates public IPv4/IPv6 endpoints across **6 proxy protocols**, classifies every endpoint by country using **DB-IP Country Lite**, and atomically publishes clean plain-text and JSON snapshots directly to `results/`—triggered on time every 1 hour by a dedicated **Cloudflare Cron Worker** (`worker/`) that dispatches the GitHub Actions pipeline.
 
 ### Key Capabilities at a Glance
 - **133 Publishers & 399 HTTPS Feeds:** Aggregates plain-text lists, JSON APIs, CSV tables, and obfuscated HTML proxy directories into a single deduplicated snapshot.
 - **6 Supported Protocols:** Native normalization for `http`, `https`, `socks4`, `socks4a`, `socks5`, and `socks5h` with full IPv4 and IPv6 endpoint support.
 - **Zero-Dependency Python Core:** Runs on stock Python 3 stdlib + system `curl` with zero `pip` packages, strict HTTPS-only transport, and 8 MiB per-feed / 16 MiB GeoIP safety caps.
 - **Fast Binary-Search Geo-Classification:** Classifies every proxy IP into ISO-3166 country codes (`results/countries/<CC>/`) using in-memory `bisect_right` range lookup over DB-IP Country Lite.
-- **Standalone 15-Minute GitHub Actions CI:** Self-contained scheduled workflow (`*/15 * * * *`) with manual `workflow_dispatch`, SHA-pinned actions, atomic snapshot publishing, and timestamp monotonicity guards.
+- **Standalone 1-Hour GitHub Actions CI:** Self-contained scheduled workflow (`0 * * * *`) with manual `workflow_dispatch`, SHA-pinned actions, atomic snapshot publishing, and timestamp monotonicity guards.
 
 ---
 
@@ -59,7 +59,7 @@
 | **SOCKS5** | [`results/protocols/socks5.txt`](results/protocols/socks5.txt) | `socks5://203.0.113.10:1080` | SOCKS5 full-featured TCP/UDP tunnel endpoints |
 | **SOCKS5h** | [`results/protocols/socks5h.txt`](results/protocols/socks5h.txt) | `socks5h://203.0.113.10:1080` | SOCKS5 with remote hostname resolution |
 
-### Feed Parser Coverage (`sources.json`)
+### Feed Parser Coverage (`config/feeds.json`)
 
 | Parser Format | Configured Feeds | Extraction Method |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ flowchart LR
 ## Core Engineering Highlights
 
 ### 1. Safe Multi-Format Parsing & Static De-Obfuscation
-- **`proxy_sources.py`** extracts endpoints from obfuscated HTML tables (`proxynova`, `proxyspider`, `proxyverity`) using strict regular expressions and Python's `html.parser`—never invoking a JavaScript runtime or `eval`.
+- **`src/table_parser.py`** extracts endpoints from obfuscated HTML tables (`proxynova`, `proxyspider`, `proxyverity`) using strict regular expressions and Python's `html.parser`—never invoking a JavaScript runtime or `eval`.
 - Handles UTF-8 BOMs, malformed rows, IPv6 bracket notation (`[2001:db8::1]:8080`), and multi-protocol rows cleanly while isolating per-feed parse failures in `manifest.json`.
 
 ### 2. Concurrent Rate-Safe Fetching & Strict Public-IP Validation
@@ -123,7 +123,7 @@ flowchart LR
 - In CI, compares `started_at_utc` against the currently published `results/manifest.json` so delayed runs never overwrite a newer snapshot.
 
 ### 5. Standalone GitHub Actions Scheduling
-- Runs completely self-contained inside GitHub Actions on a native 15-minute `schedule` cron without needing external cron services, Cloudflare Workers, or Personal Access Tokens (PATs).
+- Runs completely self-contained inside GitHub Actions on a native 1-hour `schedule` cron without needing external cron services, Cloudflare Workers, or Personal Access Tokens (PATs).
 - Uses least-privilege job permissions (`contents: read` for collection, `contents: write` only for publishing) and SHA-pinned GitHub Actions.
 
 ---
@@ -140,21 +140,6 @@ flowchart LR
 
 ---
 
----
-
-## Desktop GUI (`proxypulse_gui.py`)
-
-**ProxyPulse** also ships with a native desktop proxy switcher (`proxypulse_gui.py`) styled in the **Ink Obsidian & Royal Blue** design system with a centered **Hero Connect Orb**:
-
-- **One-Click Connect Orb:** Automatically selects and connects through a healthy proxy from the live `results/` snapshot (filtered by protocol and ISO country).
-- **Protocol & Country Filtering:** Switch cleanly between `HTTP`, `HTTPS`, `SOCKS4`, `SOCKS4a`, `SOCKS5`, and `SOCKS5h` across any available exit country.
-- **Built-in Latency & IP Tester:** Verifies live proxy reachability before routing and displays real-time diagnostic logs.
-- **Automated Desktop Builds:** Packaged via [`.github/workflows/release.yml`](.github/workflows/release.yml) into standalone Windows/Linux release binaries on every tagged release.
-
-```bash
-python3 proxypulse_gui.py
-```
-
 ## Repository Structure
 
 ```text
@@ -163,15 +148,13 @@ ProxyPulse/
 │   ├── assets/
 │   │   └── proxypulse-banner.webp   # Official Obsidian README hero banner
 │   └── workflows/
-│       ├── proxies.yml              # Standalone 15-minute scheduled & manual CI pipeline
-│       └── release.yml              # Automated desktop GUI build & GitHub Release workflow
+│       └── collect-proxies.yml              # Standalone 1-hour scheduled & manual CI pipeline
 ├── branding/
 │   ├── proxypulse-256.png           # Official brand icon (256x256)
 │   └── proxypulse-512.png           # High-DPI brand icon (512x512)
-├── prox.py                          # Main concurrent fetcher, validator, geo-classifier & publisher
-├── proxypulse_gui.py                # Ink Obsidian & Royal Blue desktop GUI with Hero Connect Orb
-├── proxy_sources.py                 # HTML table & static de-obfuscation parser module
-├── sources.json                     # 133 publishers & 399 HTTPS feed definitions
+├── src/collector.py                          # Main concurrent fetcher, validator, geo-classifier & publisher
+├── src/table_parser.py                 # HTML table & static de-obfuscation parser module
+├── config/feeds.json                     # 133 publishers & 399 HTTPS feed definitions
 ├── .gitignore                       # Python cache & temporary lock exclusions
 └── README.md                        # Project documentation
 ```
@@ -186,40 +169,56 @@ ProxyPulse/
 
 ### Collect All Proxies (Full Snapshot)
 ```bash
-python3 prox.py --output results
+python3 src/collector.py --output results
 ```
 
 ### Collect with an Output Cap (Fast Local Test)
 ```bash
-python3 prox.py --output results --limit 500
+python3 src/collector.py --output results --limit 500
 ```
 
 ### Use a Local DB-IP Country Lite File
 ```bash
-python3 prox.py --output results --country-db dbip-country-lite.csv.gz
+python3 src/collector.py --output results --country-db dbip-country-lite.csv.gz
 ```
 
 ### Validate Sources & Python Syntax
 ```bash
-python3 -m py_compile prox.py proxy_sources.py
-python3 -c "from pathlib import Path; import prox; print(len(prox.load_feeds(Path('sources.json'))), 'feeds validated')"
+python3 -m py_compile src/collector.py src/table_parser.py
+python3 -c "from pathlib import Path; import prox; print(len(prox.load_feeds(Path('config/feeds.json'))), 'feeds validated')"
 ```
 
 ---
 
 ## Automated CI & Scheduling
 
-The workflow [`.github/workflows/proxies.yml`](.github/workflows/proxies.yml) runs automatically every **15 minutes** (`*/15 * * * *`), on relevant pushes to `main`, or on-demand via **Actions → Collect Proxies · Every 15 Minutes → Run workflow**:
+The workflow [`.github/workflows/collect-collect-proxies.yml`](.github/workflows/collect-collect-proxies.yml) runs automatically every **1 hour** (`0 * * * *`), on relevant pushes to `main`, or on-demand via **Actions → Collect Proxies · Every Hour → Run workflow**:
 
 | Stage | Job | Permissions | Role |
 | --- | --- | --- | --- |
 | **1** | **Collect & Classify Proxies** | `contents: read` | Sparse-checkouts collector scripts, fetches all 399 feeds, writes a Markdown run summary, and uploads the `proxy-results` artifact |
 | **2** | **Publish Snapshot to Repository** | `contents: write` | Downloads the verified artifact, enforces timestamp monotonicity, syncs `results/` via `rsync --delete`, and commits changes to `main` |
 
-> **Note:** All proxies are collected and published directly from upstream feeds without active connectivity testing (`collection_mode: "grabber"`). GitHub Actions may introduce slight jitter on 15-minute `schedule` triggers during peak load, and may pause scheduled workflows after 60 days of repository inactivity (re-enable anytime from the **Actions** tab).
+> **Note:** All proxies are collected and published directly from upstream feeds without active connectivity testing (`collection_mode: "grabber"`). GitHub Actions may introduce slight jitter on 1-hour `schedule` triggers during peak load, and may pause scheduled workflows after 60 days of repository inactivity (re-enable anytime from the **Actions** tab).
 
 ---
 
 ## Attribution & License
 
 - **GeoIP Data:** Country classification uses [DB-IP Country Lite](https://db-ip.com/db/lite.php), licensed under **CC BY 4.0**. Country code `ZZ` denotes an unmapped or unknown region.
+
+---
+
+## Cloudflare Cron Worker (`worker/`)
+
+GitHub Actions' built-in `schedule` trigger can be delayed or skipped under load. **ProxyPulse** includes a lightweight Cloudflare Worker (`proxypulse-cron`) that fires reliably every **1 hour** (`0 * * * *`) and triggers `.github/workflows/collect-proxies.yml` via GitHub's `workflow_dispatch` API.
+
+### Required Repository Secrets
+| Secret | Purpose |
+| --- | --- |
+| `CF_TOKEN` | Cloudflare API Token used by `.github/workflows/deploy-cron-worker.yml` to deploy `proxypulse-cron` |
+| `GH_TOKEN` | GitHub Personal Access Token synced into the Worker so it can dispatch `collect-proxies.yml` every 1 hour |
+
+### Worker Endpoints
+- `GET /` — Returns Worker health, active cron schedule (`0 * * * *`), and target workflow metadata.
+- `POST /trigger` — Authenticated manual trigger (`Authorization: Bearer <GH_TOKEN>`).
