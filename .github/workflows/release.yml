@@ -1,0 +1,84 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            name: ProxyPulse-windows-x64.exe
+          - os: ubuntu-24.04
+            name: ProxyPulse-linux-amd64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install PyInstaller
+        run: python -m pip install --upgrade pip pyinstaller
+
+      - name: Build Windows GUI executable
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          pyinstaller --noconfirm --onefile --windowed --name ProxyPulse-windows-x64 `
+            --add-data "sources.json;." `
+            proxypulse_gui.py
+
+      - name: Build Linux GUI executable
+        if: runner.os != 'Windows'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk
+          mkdir -p dist
+          pyinstaller --noconfirm --onefile --name ProxyPulse-linux-amd64 \
+            --add-data "sources.json:." \
+            proxypulse_gui.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.name }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: ProxyPulse ${{ github.ref_name }}
+          files: dist/*
+          generate_release_notes: true
+          make_latest: true
+          body: |
+            ## What's New in ProxyPulse ${{ github.ref_name }}
+
+            ### OryvexVPN-Style Desktop GUI
+            - **Ink Obsidian & Royal Blue Design:** Matte `#08080A` obsidian canvas, `#0D0D10` cards, `#2563EB` Royal Blue accent, `#10B981` Emerald active status, and Light/Dark theme switch.
+            - **Hero Connect Orb & Latency Racer:** One-click Connect orb that races live proxies concurrently by TCP latency, starts a local SOCKS5 (`127.0.0.1:10808`) + HTTP (`127.0.0.1:10809`) bridge, and automatically manages Windows System Proxy.
+            - **CI Workflow Fix:** Updated GitHub Actions (`checkout@v4`, `upload-artifact@v4`, `download-artifact@v4`) for reliable 15-minute proxy aggregation.
+
+            ### Downloads
+            - **Windows 10/11 (x64):** `ProxyPulse-windows-x64.exe`
+            - **Linux (x64):** `ProxyPulse-linux-amd64`
