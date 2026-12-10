@@ -140,6 +140,21 @@ flowchart LR
 
 ---
 
+---
+
+## Desktop GUI (`proxypulse_gui.py`)
+
+**ProxyPulse** also ships with a native desktop proxy switcher (`proxypulse_gui.py`) styled in the **Ink Obsidian & Royal Blue** design system with a centered **Hero Connect Orb**:
+
+- **One-Click Connect Orb:** Automatically selects and connects through a healthy proxy from the live `results/` snapshot (filtered by protocol and ISO country).
+- **Protocol & Country Filtering:** Switch cleanly between `HTTP`, `HTTPS`, `SOCKS4`, `SOCKS4a`, `SOCKS5`, and `SOCKS5h` across any available exit country.
+- **Built-in Latency & IP Tester:** Verifies live proxy reachability before routing and displays real-time diagnostic logs.
+- **Automated Desktop Builds:** Packaged via [`.github/workflows/release.yml`](.github/workflows/release.yml) into standalone Windows/Linux release binaries on every tagged release.
+
+```bash
+python3 proxypulse_gui.py
+```
+
 ## Repository Structure
 
 ```text
@@ -148,11 +163,13 @@ ProxyPulse/
 │   ├── assets/
 │   │   └── proxypulse-banner.webp   # Official Obsidian README hero banner
 │   └── workflows/
-│       └── proxies.yml              # Standalone 15-minute scheduled & manual CI pipeline
+│       ├── proxies.yml              # Standalone 15-minute scheduled & manual CI pipeline
+│       └── release.yml              # Automated desktop GUI build & GitHub Release workflow
 ├── branding/
 │   ├── proxypulse-256.png           # Official brand icon (256x256)
 │   └── proxypulse-512.png           # High-DPI brand icon (512x512)
 ├── prox.py                          # Main concurrent fetcher, validator, geo-classifier & publisher
+├── proxypulse_gui.py                # Ink Obsidian & Royal Blue desktop GUI with Hero Connect Orb
 ├── proxy_sources.py                 # HTML table & static de-obfuscation parser module
 ├── sources.json                     # 133 publishers & 399 HTTPS feed definitions
 ├── .gitignore                       # Python cache & temporary lock exclusions
